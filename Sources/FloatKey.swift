@@ -475,9 +475,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         defaults.removeObject(forKey: "Key")
     }
 
+    private var reportedPermission: Bool?
+
     func refreshPermission() {
         let ready = CGPreflightPostEventAccess()
-        if button.ready != ready { NSLog("FloatKey: Accessibility permission %@", ready ? "granted" : "missing") }
+        if reportedPermission != ready { NSLog("FloatKey: Accessibility permission %@", ready ? "granted" : "missing") }
+        reportedPermission = ready
         button.ready = ready
     }
 
