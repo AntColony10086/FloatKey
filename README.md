@@ -4,7 +4,7 @@
 
 ## 中文
 
-FloatKey 是 macOS 上的一个悬浮按钮，它的作用等同于键盘上的一个键：手指按下时发出"键按下"，抬起时发出"键抬起"。所以单击、双击、长按都会像实体键一样传到当前应用。按钮不会抢走焦点，按键会送到你正在输入的那个文本框。
+FloatKey 是 macOS 上的一个悬浮按钮，它的作用等同于键盘上的一个键或一组组合键：手指按下时发出"键按下"，抬起时发出"键抬起"。所以单击、双击、长按都会像实体键一样传到当前应用。按钮不会抢走焦点，按键会送到你正在输入的那个文本框。
 
 它适合触屏 Mac，或者手边没有键盘的场景。典型用法是触发输入法的语音输入：先在输入法里把语音快捷键设成某个键，例如 F18 或右 Option，再让 FloatKey 发同一个键。
 
@@ -13,7 +13,8 @@ FloatKey 是 macOS 上的一个悬浮按钮，它的作用等同于键盘上的�
 - 按住就是按住键，支持单击、双击、长按
 - 不抢焦点，非激活面板，显示在普通窗口之上
 - 手指、触控笔、鼠标都能用
-- 可选按键：左右 Option、右 Command、右 Control、右 Shift、Fn、F13 到 F20，也可以填任意虚拟键码
+- **录制按键**：在菜单里点「录制按键…」，然后在键盘上按下你想要的键。可以是单个键（A、F18、回车），也可以是组合键（⌘⇧V），或者单独一个修饰键（右 Option）
+- 也可以从「常用按键」里直接选：左右 Option、右 Command、右 Control、右 Shift、Fn、F13 到 F20
 - 可以拖动，位置会被记住
 - 防止按键卡住：按住超过 2 分钟、屏幕睡眠、切换用户或退出时，会自动发一次"键抬起"
 
@@ -39,17 +40,18 @@ cd FloatKey
 
 状态栏里有一个 ◉ 图标，点开后有这些选项：
 
-- **按键**：选择按钮发哪个键
+- **当前按键**：显示按钮现在发的是什么
+- **录制按键…**：悬浮球变成紫色 ⌨ 后，在键盘上按下要录制的键或组合键，录好后会提示「已录制：…」。录制期间按的键不会输入到其他程序里。点一下悬浮球，或者 15 秒内不按任何键，就会取消
+- **常用按键**：直接选一个常用键
 - **移动悬浮球**：按钮变成蓝色后拖到新位置，再点一次这个菜单就固定了
 - **隐藏 / 显示悬浮球**
 - **退出 FloatKey**：直到下次登录才会再启动
 
-按钮颜色的含义：黑色是就绪，红色是正在按住，蓝色是移动模式，橙色 **!** 是缺少辅助功能权限。
+按钮颜色的含义：黑色是就绪，红色是正在按住，紫色是正在录制，蓝色是移动模式，橙色 **!** 是缺少辅助功能权限。
 
 其他设置用 `defaults` 修改，改完要重启 FloatKey：
 
 ```sh
-defaults write local.floatkey Key f18        # 按键名或数字键码
 defaults write local.floatkey Label "🎙"     # 按钮上显示的文字
 defaults write local.floatkey Size 72        # 按钮直径，单位是点
 defaults write local.floatkey MaxHold 60     # 按住多少秒后自动松开
@@ -60,12 +62,12 @@ launchctl kickstart -k gui/$(id -u)/local.floatkey
 
 ```sh
 ./scripts/uninstall.sh          # 保留设置
-./scripts/uninstall.sh --purge  # 连设置一起删除
+./scripts/uninstall.sh --purge  # 连设置和本地签名证书一起删除
 ```
 
 ### 已知限制
 
-- 程序用的是 ad-hoc 签名。重新编译后二进制会变，macOS 可能会要求重新授予辅助功能权限。遇到这种情况，在列表里把 FloatKey 删掉再加回去。
+- 安装脚本会在本机生成一个自签名证书（放在 `~/Library/FloatKey`），以后每次编译都用它签名。这样辅助功能权限是和证书绑定的，重新编译、升级都不用重新授权。从 0.1 升级时需要重新授权一次。
 - 模拟出来的 Fn 键可能无法触发系统的地球键功能，因为这类功能由硬件驱动层处理。用来当普通快捷键没有问题。
 - 普通键按住时不会自动连发。
 - 有些程序会忽略模拟按键，这种情况 FloatKey 无能为力。
@@ -78,7 +80,7 @@ launchctl kickstart -k gui/$(id -u)/local.floatkey
 
 ## English
 
-FloatKey is a floating on-screen button for macOS that behaves like one key on a keyboard. Touch down sends key down and touch up sends key up, so taps, double-taps and long presses reach the focused app the same way a real key would. The button never takes focus, so the key goes to the text field you were typing in.
+FloatKey is a floating on-screen button for macOS that behaves like one key, or one key combination, on a keyboard. Touch down sends key down and touch up sends key up, so taps, double-taps and long presses reach the focused app the same way a real key would. The button never takes focus, so the key goes to the text field you were typing in.
 
 It is made for touchscreen Macs and for times when no keyboard is attached. A typical use is triggering an input method's voice input. Set the voice shortcut to some key, such as F18 or Right Option, and have FloatKey send that key.
 
@@ -87,7 +89,8 @@ It is made for touchscreen Macs and for times when no keyboard is attached. A ty
 - Press and hold, tap, double-tap and long press, all like a physical key
 - Non-activating panel that floats above normal windows and does not steal focus
 - Works with a finger, a stylus or a mouse
-- Keys: Left/Right Option, Right Command, Right Control, Right Shift, Fn, F13 to F20, or any virtual key code
+- **Record a key**: choose 录制按键… (Record Key) in the menu and press what you want on the keyboard: one key (A, F18, Return), a combination (⌘⇧V), or a modifier on its own (Right Option)
+- Or pick from 常用按键 (Common Keys): Left/Right Option, Right Command, Right Control, Right Shift, Fn, F13 to F20
 - Draggable, and the position is remembered
 - Never leaves a key stuck down: it releases the key after 2 minutes of holding, on display sleep, on user switch and on quit
 
@@ -113,17 +116,18 @@ On first launch the button shows an orange **!**. Turn FloatKey on in System Set
 
 The ◉ item in the menu bar has these options:
 
-- **按键 (Key)**: which key the button sends
+- **当前按键 (Current)**: what the button sends now
+- **录制按键… (Record Key)**: the button turns purple ⌨; press a key or combination on the keyboard and a hint confirms what was recorded. Keys pressed while recording are not typed into other apps. Touch the button, or wait 15 seconds, to cancel
+- **常用按键 (Common Keys)**: pick a common key directly
 - **移动悬浮球 (Move)**: the button turns blue; drag it, then choose the item again to lock it in place
 - **隐藏 / 显示悬浮球 (Hide / Show)**
 - **退出 FloatKey (Quit)**: it stays off until the next login
 
-Button colors: black means ready, red means held, blue means move mode, and an orange **!** means Accessibility permission is missing.
+Button colors: black means ready, red means held, purple means recording, blue means move mode, and an orange **!** means Accessibility permission is missing.
 
 Other settings are changed with `defaults` and take effect after a restart:
 
 ```sh
-defaults write local.floatkey Key f18        # key name or numeric key code
 defaults write local.floatkey Label "🎙"     # text on the button
 defaults write local.floatkey Size 72        # diameter in points
 defaults write local.floatkey MaxHold 60     # seconds before a held key is released
@@ -134,12 +138,12 @@ launchctl kickstart -k gui/$(id -u)/local.floatkey
 
 ```sh
 ./scripts/uninstall.sh          # keep settings
-./scripts/uninstall.sh --purge  # remove settings too
+./scripts/uninstall.sh --purge  # remove settings and the local signing certificate too
 ```
 
 ### Known limitations
 
-- The app is ad-hoc signed. A rebuild changes the binary, and macOS may ask for Accessibility permission again. If that happens, remove FloatKey from the list and add it back.
+- The install script creates a self-signed certificate on your Mac (in `~/Library/FloatKey`) and signs every build with it, so the Accessibility permission is tied to the certificate and survives rebuilds and updates. Upgrading from 0.1 needs the permission granted once more.
 - A synthetic Fn key may not trigger system Globe-key features, which are handled at the hardware driver level. It works as an ordinary shortcut key.
 - Ordinary keys do not auto-repeat while held.
 - Some apps ignore synthetic key events, and FloatKey cannot change that.
@@ -149,6 +153,14 @@ launchctl kickstart -k gui/$(id -u)/local.floatkey
 - The button is an `NSPanel` with `.nonactivatingPanel` that refuses to become the key window, so touching it leaves focus where it was.
 - Touches come in through an `NSGestureRecognizer` with `allowedTouchTypes = .direct`, so a direct touchscreen delivers both down and up events.
 - Keys are posted as `CGEvent`s to `cghidEventTap`. Modifiers are sent as `flagsChanged` events with the device-dependent left/right bits, so apps can tell Left Option from Right Option.
+
+## Development
+
+```sh
+swiftc Sources/FloatKey.swift Tests/main.swift -o build/tests && build/tests
+```
+
+The tests cover recording (combinations, lone modifiers, left/right sides, the Globe key, FloatKey's own events) and the order of posted events. They need no permission.
 
 ## License
 
