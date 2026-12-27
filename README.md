@@ -22,7 +22,11 @@ FloatKey 是 macOS 上的一个悬浮按钮，它的作用等同于键盘上的�
 
 每种手势都可以录制任意按键或组合键，也可以从常用列表里选（回车、空格、删除、复制、粘贴、全选、撤销、方向键等），或者设成「无」。
 
-**关于等待时间**：只设了"按住"和"单击（同按住的按键）"时，手指一碰键就按下，没有延迟，和 0.2 版完全一样。一旦设了双击、三击、滑动，或者单击设成别的键，按钮就要分辨你做的是哪种手势：按住超过 0.25 秒才算按住，单击要等 0.3 秒确认后面没有第二下。如果只设到双击，第二下松开就立刻发送，不再等。
+**按下立即按键**（默认开启）：手指一碰，按住的键就立刻按下，没有延迟，所以按住说话很跟手。如果这一下其实是双击、三击或滑动，FloatKey 会先松开按住的键，再发送对应的键。这个功能要求单击是「同按住的按键」或「无」，因为每次按下都会先短按一下按住的键。可以在菜单里关闭，关闭后要按住 0.25 秒才算按住。
+
+单击要等 0.3 秒，确认后面没有第二下。如果最多只设到双击，第二下松开就立刻发送。
+
+**图标和动效**：单击、双击、三击或滑动时，按钮上会换成对应的图标（回车 ↩、空格 ␣、删除 ⌫、撤销 ↶、复制 📋、粘贴 📥 等），并且轻轻弹一下、闪一下绿色。松手后大约 0.35 秒恢复原来的图标。动效用 Core Animation 实现，只在状态变化时运行，按钮静止时不占 CPU。
 
 ### 功能
 
@@ -64,7 +68,7 @@ cd FloatKey
 - **隐藏 / 显示悬浮球**
 - **退出 FloatKey**：直到下次登录才会再启动
 
-按钮颜色的含义：黑色是就绪，红色是正在按住，绿色闪一下是单击、双击、三击或滑动已发送，紫色是正在录制，蓝色是移动模式，橙色 **!** 是缺少辅助功能权限。
+按钮颜色的含义：黑色是就绪，红色是正在按住（按钮会稍微放大），绿色闪一下是单击、双击、三击或滑动已发送，紫色是正在录制，蓝色是移动模式，橙色 **!** 是缺少辅助功能权限。
 
 其他设置用 `defaults` 修改，改完要重启 FloatKey：
 
@@ -115,7 +119,11 @@ One button can do several things, each set separately:
 
 Each gesture can record any key or combination, pick from a list of common ones (Return, Space, Delete, Copy, Paste, Select All, Undo, arrows, ...), or do nothing.
 
-**Waiting**: with only a hold and a plain tap of the same keys, the keys go down the instant the finger does, exactly as in 0.2. Once a double or triple tap, a swipe, or a different tap is set, the button has to tell gestures apart: a press counts as a hold after 0.25 s, and a single tap waits 0.3 s for a second one. If nothing past a double tap is set, the second tap is sent the moment the finger lifts.
+**Press at once** (on by default): the hold's keys go down the moment the finger does, with no delay, so push-to-talk feels immediate. If the touch turns out to be a double or triple tap or a swipe, FloatKey lets the hold's keys up first and then sends that gesture's keys. This needs the single tap to be "same as hold" or "nothing", because every touch starts with a short press of the hold's keys. It can be turned off in the menu; then a press counts as a hold after 0.25 s.
+
+A single tap waits 0.3 s for a second one. If nothing past a double tap is set, the second tap is sent the moment the finger lifts.
+
+**Icons and animation**: a tap or swipe shows its keys on the button (↩, ␣, ⌫, ↶, 📋, 📥, ...) with a short pop and a green flash, and the usual icon returns about 0.35 s after the finger lifts. The animation is Core Animation that runs only when the state changes; the button uses no CPU while it sits still.
 
 ### Features
 
@@ -157,7 +165,7 @@ The ◉ item in the menu bar has these options:
 - **隐藏 / 显示悬浮球 (Hide / Show)**
 - **退出 FloatKey (Quit)**: it stays off until the next login
 
-Button colors: black means ready, red means held, a green flash means a tap or swipe was sent, purple means recording, blue means move mode, and an orange **!** means Accessibility permission is missing.
+Button colors: black means ready, red means held (the button grows a little), a green flash means a tap or swipe was sent, purple means recording, blue means move mode, and an orange **!** means Accessibility permission is missing.
 
 Other settings are changed with `defaults` and take effect after a restart:
 

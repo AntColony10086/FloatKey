@@ -115,6 +115,32 @@ struct Chord: Equatable {
 
 let globeKeyCode: CGKeyCode = 179
 
+/// What the button shows while a chord is being sent: a glyph for well-known keys, otherwise the chord's own name.
+func chordGlyph(_ c: Chord) -> String {
+    let cmd = c.mods.count == 1 && c.mods[0].mask == .maskCommand
+    let cmdShift = c.mods.count == 2 && Set(c.mods.map(\.mask.rawValue)) == [CGEventFlags.maskCommand.rawValue, CGEventFlags.maskShift.rawValue]
+    switch (c.key, c.mods.isEmpty, cmd, cmdShift) {
+    case (36?, true, _, _): return "↩"
+    case (49?, true, _, _): return "␣"
+    case (51?, true, _, _): return "⌫"
+    case (117?, true, _, _): return "⌦"
+    case (48?, true, _, _): return "⇥"
+    case (53?, true, _, _): return "⎋"
+    case (123?, true, _, _): return "←"
+    case (124?, true, _, _): return "→"
+    case (125?, true, _, _): return "↓"
+    case (126?, true, _, _): return "↑"
+    case (8?, _, true, _): return "📋"   // ⌘C
+    case (9?, _, true, _): return "📥"   // ⌘V
+    case (7?, _, true, _): return "✂️"   // ⌘X
+    case (0?, _, true, _): return "🔲"   // ⌘A
+    case (6?, _, true, _): return "↶"    // ⌘Z
+    case (6?, _, _, true): return "↷"    // ⇧⌘Z
+    case (51?, _, _, _) where c.mods.count == 1 && c.mods[0].mask == .maskAlternate: return "⌫"
+    default: return c.display
+    }
+}
+
 /// One posted event of a chord.
 struct KeyEvent: Equatable {
     let code: CGKeyCode
@@ -305,6 +331,8 @@ let actionChoices: [(String, Chord)] = [
 /// Every gesture's action, and what that means for telling gestures apart.
 struct GestureSettings: Equatable {
     var actions: [GestureKind: Action]
+    /// The hold's keys go down the moment the finger does; a tap or swipe lets them up again before its own keys.
+    var pressAtOnce = true
 
     static let initial = GestureSettings(actions: [.hold: .chord(Chord(legacy: "rightoption")!), .tap1: .sameAsHold])
 
@@ -332,11 +360,22 @@ struct GestureSettings: Equatable {
         action(.tap1) == .sameAsHold && maxTaps <= 1 && !swipes
     }
 
+    /// Pressing at once means every touch begins as a short press of the hold's keys, so a single tap cannot send other keys.
+    var pressAtOnceAllowed: Bool {
+        holdChord != nil && (action(.tap1) == .none || action(.tap1) == .sameAsHold)
+    }
+    var pressesAtOnce: Bool { pressAtOnce && pressAtOnceAllowed && !instant }
+
     var stored: [String: Any] {
-        Dictionary(uniqueKeysWithValues: actions.map { ($0.key.rawValue, $0.value.stored) })
+        var dict: [String: Any] = Dictionary(uniqueKeysWithValues: actions.map { ($0.key.rawValue, $0.value.stored) })
+        dict["pressAtOnce"] = pressAtOnce
+        return dict
     }
 
-    init(actions: [GestureKind: Action]) { self.actions = actions }
+    init(actions: [GestureKind: Action], pressAtOnce: Bool = true) {
+        self.actions = actions
+        self.pressAtOnce = pressAtOnce
+    }
 
     /// Reads the settings; `fallbackHold` is the key of earlier versions, used when no hold is stored.
     init(stored: [String: Any]?, fallbackHold: Chord?) {
@@ -345,6 +384,7 @@ struct GestureSettings: Equatable {
         if actions[.hold] == nil || actions[.hold] == .sameAsHold { actions[.hold] = fallbackHold.map(Action.chord) ?? GestureSettings.initial.actions[.hold]! }
         if actions[.tap1] == nil { actions[.tap1] = .sameAsHold }
         self.actions = actions
+        pressAtOnce = stored?["pressAtOnce"] as? Bool ?? true
     }
 
     var summary: String {
@@ -368,6 +408,11 @@ struct GestureConfig: Equatable {
     var maxTaps = 1
     var swipes = false
     var instant = true
+    /// The hold's keys go down with the finger, and come up again if the touch turns out to be a tap or a swipe.
+    var pressAtOnce = false
+    /// After a tap or swipe, the next touch does not press at once for this long, so that the short presses it leaves
+    /// can never add up to a double click of the hold's keys (macOS's double-click interval, 0.5 s unless changed).
+    var quietWindow: TimeInterval = 0.5
     var holdDelay: TimeInterval = 0.25    // a touch still and down this long is a hold
     var tapInterval: TimeInterval = 0.3   // the next tap of a double or triple tap comes within this
     var slop: CGFloat = 10                // a tap may wander this far (a hold may wander up to a swipe)
@@ -376,25 +421,31 @@ struct GestureConfig: Equatable {
 
 /// Tells holds, taps (single, double, triple) and swipes apart. It knows no clock: every call gets the time, and when
 /// `deadline` is set the host calls `tick` then. Points are in screen coordinates, y up.
+///
+/// With `pressAtOnce`, a touch begins as a hold at once (`holdBegan` on down). If it turns out to be a tap or a swipe,
+/// `holdEnded` comes first, then the tap or swipe; a single tap that began that way needs nothing more, it was the press.
 final class GestureMachine {
     var config: GestureConfig {
-        didSet { pendingTaps = 0; tapsDueAt = nil }
+        didSet { pendingTaps = 0; tapsDueAt = nil; pendingPressed = false }
     }
     private enum Phase: Equatable {
         case idle
-        case undecided(start: CGPoint, holdAt: TimeInterval?, moved: Bool)
-        case holding    // the hold's keys are down
+        /// `pressed`: the hold's keys went down with the finger.
+        case undecided(start: CGPoint, holdAt: TimeInterval?, moved: Bool, pressed: Bool)
+        case holding    // the hold's keys are down, and stay down until the finger lifts
         case finished   // decided (a swipe, or nothing to do): the rest of this touch is ignored
     }
     private var phase = Phase.idle
     private var pendingTaps = 0
+    private var pendingPressed = false   // the first tap of those pending was a press at once
     private var tapsDueAt: TimeInterval?
+    private var lastQuickEnd: TimeInterval?  // when the last tap or swipe lifted
 
     init(config: GestureConfig) { self.config = config }
 
     var deadline: TimeInterval? {
         var times: [TimeInterval] = []
-        if case .undecided(_, let holdAt?, _) = phase { times.append(holdAt) }
+        if case .undecided(_, let holdAt?, _, _) = phase { times.append(holdAt) }
         if let tapsDueAt { times.append(tapsDueAt) }
         return times.min()
     }
@@ -406,21 +457,23 @@ final class GestureMachine {
             return config.holdEnabled ? [.holdBegan] : []
         }
         tapsDueAt = nil  // while the finger is down, this touch may still join the taps before it
-        phase = .undecided(start: point, holdAt: config.holdEnabled ? time + config.holdDelay : nil, moved: false)
-        return []
+        let quiet = lastQuickEnd.map { time - $0 >= config.quietWindow } ?? true
+        let pressed = config.pressAtOnce && config.holdEnabled && pendingTaps == 0 && quiet
+        phase = .undecided(start: point, holdAt: config.holdEnabled ? time + config.holdDelay : nil, moved: false, pressed: pressed)
+        return pressed ? [.holdBegan] : []
     }
 
     /// Without swipes, where the finger goes does not matter: a hold for voice input survives a drifting finger.
     func move(to point: CGPoint, time: TimeInterval) -> [GestureOutput] {
-        guard config.swipes, case .undecided(let start, let holdAt, let moved) = phase else { return [] }
+        guard config.swipes, case .undecided(let start, let holdAt, let moved, let pressed) = phase else { return [] }
         let dx = point.x - start.x, dy = point.y - start.y
         let distance = hypot(dx, dy)
-        if config.swipes && distance >= config.swipeDistance {
+        if distance >= config.swipeDistance {
             phase = .finished
             let direction: SwipeDirection = abs(dx) > abs(dy) ? (dx > 0 ? .right : .left) : (dy > 0 ? .up : .down)
-            return flush() + [.swipe(direction)]
+            return (pressed ? [.holdEnded] : []) + flush() + [.swipe(direction)]
         }
-        if !moved && distance > config.slop { phase = .undecided(start: start, holdAt: holdAt, moved: true) }
+        if !moved && distance > config.slop { phase = .undecided(start: start, holdAt: holdAt, moved: true, pressed: pressed) }
         return []
     }
 
@@ -433,42 +486,51 @@ final class GestureMachine {
             return [.holdEnded]
         case .finished:
             phase = .idle
+            lastQuickEnd = time
             return []
-        case .undecided(_, _, let moved):
+        case .undecided(_, _, let moved, let pressed):
             phase = .idle
-            if moved || config.maxTaps == 0 { return flush() }  // wandered off, or taps do nothing
+            lastQuickEnd = time
+            let out: [GestureOutput] = pressed ? [.holdEnded] : []
+            if moved || config.maxTaps == 0 { return out + flush() }  // wandered off, or taps do nothing
             pendingTaps += 1
-            if pendingTaps >= config.maxTaps { return flush() }  // no more taps can follow: no reason to wait
+            if pendingTaps == 1 { pendingPressed = pressed }
+            if pendingTaps >= config.maxTaps { return out + flush() }  // no more taps can follow: no reason to wait
             tapsDueAt = time + config.tapInterval
-            return []
+            return out
         }
     }
 
     func tick(time: TimeInterval) -> [GestureOutput] {
         var out: [GestureOutput] = []
         // A finger that drifted but did not swipe is still a hold: pressing on glass is never perfectly still.
-        if case .undecided(_, let holdAt?, _) = phase, time >= holdAt {
+        if case .undecided(_, let holdAt?, _, let pressed) = phase, time >= holdAt {
             phase = .holding
-            out += flush() + [.holdBegan]  // taps before this touch were complete
+            out += flush() + (pressed ? [] : [.holdBegan])  // taps before this touch were complete
         }
         if phase == .idle, let due = tapsDueAt, time >= due { out += flush() }
         return out
     }
 
-    /// Forgets everything, letting go of a hold.
+    /// Forgets everything, letting go of the hold's keys if they are down.
     func reset() -> [GestureOutput] {
-        let holding = phase == .holding
+        var down = phase == .holding
+        if case .undecided(_, _, _, true) = phase { down = true }
         phase = .idle
         pendingTaps = 0
+        pendingPressed = false
         tapsDueAt = nil
-        return holding ? [.holdEnded] : []
+        return down ? [.holdEnded] : []
     }
 
     private func flush() -> [GestureOutput] {
         tapsDueAt = nil
         guard pendingTaps > 0 else { return [] }
-        defer { pendingTaps = 0 }
-        return [.taps(pendingTaps)]
+        let count = pendingTaps, pressed = pendingPressed
+        pendingTaps = 0
+        pendingPressed = false
+        // A single tap that pressed at once has already been sent: it was the short press of the hold's keys.
+        return count == 1 && pressed ? [] : [.taps(count)]
     }
 }
 
@@ -517,54 +579,111 @@ final class Touches: NSGestureRecognizer {
     override func touchesCancelled(with event: NSEvent) { touchesEnded(with: event) }
 }
 
-final class ButtonView: NSView {
+final class ButtonView: NSView, CALayerDelegate {
     enum Source { case touch, mouse }
     /// The finger (or mouse) went down, moved, or came up; points are in screen coordinates.
     var onDown: (NSPoint) -> Void = { _ in }
     var onMove: (NSPoint) -> Void = { _ in }
     var onUp: () -> Void = {}
     var onMoved: () -> Void = {}
-    var moveMode = false { didSet { needsDisplay = true } }
-    var recording = false { didSet { needsDisplay = true } }
-    var pressed = false { didSet { needsDisplay = true } }
-    var ready = true { didSet { needsDisplay = true } }
-    var label = "🎤" { didSet { needsDisplay = true } }
+    var moveMode = false { didSet { refresh() } }
+    var recording = false { didSet { refresh() } }
+    var pressed = false { didSet { refresh() } }
+    var ready = true { didSet { refresh() } }
+    var label = "🎤" { didSet { refresh() } }
     private var active: Source?
     private var dragStart: (screen: NSPoint, origin: NSPoint)?
-    private var flashTimer: Timer?
-    private var flashing = false { didSet { needsDisplay = true } }
+    /// Shown instead of the label while a tap or swipe sends its keys, until the finger lifts and a moment after.
+    private var shownGlyph: String?
+    private var glyphTimer: Timer?
+
+    // Everything is drawn in layers that change only when the state does: nothing runs while the button sits still.
+    private let disc = CAShapeLayer()
+    private let text = CATextLayer()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        wantsLayer = true
+        layer = CALayer()
+        layer?.masksToBounds = false
+        disc.path = CGPath(ellipseIn: bounds.insetBy(dx: 2, dy: 2), transform: nil)
+        disc.frame = bounds
+        disc.lineWidth = 2
+        disc.strokeColor = NSColor.white.withAlphaComponent(0.8).cgColor
+        layer?.addSublayer(disc)
+        text.alignmentMode = .center
+        text.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
+        text.foregroundColor = NSColor.white.cgColor
+        layer?.addSublayer(text)
         let touches = Touches(target: nil, action: nil)
         touches.owner = self
         touches.allowedTouchTypes = .direct
         addGestureRecognizer(touches)
+        refresh(animated: false)
     }
     required init?(coder: NSCoder) { fatalError() }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    /// A brief light-up, so a tap or swipe that sends its keys at once can be seen.
-    func flash() {
-        flashing = true
-        flashTimer?.invalidate()
-        flashTimer = commonTimer(0.15) { [weak self] in self?.flashing = false }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        text.contentsScale = window?.backingScaleFactor ?? 2
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        let circle = NSBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2))
-        let fill: NSColor = pressed ? .systemRed : flashing ? .systemGreen : recording ? .systemPurple
-            : moveMode ? .systemBlue : ready ? .black : .systemOrange
-        fill.withAlphaComponent(pressed || recording || flashing ? 0.85 : 0.55).setFill()
-        circle.fill()
-        NSColor.white.withAlphaComponent(0.8).setStroke()
-        circle.lineWidth = 2
-        circle.stroke()
-        let text = recording ? "⌨" : moveMode ? "✥" : ready ? label : "!"
-        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: bounds.height * 0.42), .foregroundColor: NSColor.white]
-        let size = text.size(withAttributes: attrs)
-        text.draw(at: NSPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2), withAttributes: attrs)
+    /// While a tap or swipe sends its keys: show their glyph, pop it in, and keep it until the finger lifts.
+    func showAction(_ glyph: String) {
+        glyphTimer?.invalidate()
+        shownGlyph = glyph
+        refresh(animated: false)
+        pop(scale: 1.18, color: .systemGreen)
+        if active == nil { scheduleRestore() }
+    }
+
+    private func scheduleRestore() {
+        glyphTimer?.invalidate()
+        glyphTimer = commonTimer(0.35) { [weak self] in
+            guard let self else { return }
+            self.shownGlyph = nil
+            self.refresh(animated: true)
+        }
+    }
+
+    private func pop(scale: CGFloat, color: NSColor) {
+        let grow = CAKeyframeAnimation(keyPath: "transform.scale")
+        grow.values = [1, scale, 1]
+        grow.keyTimes = [0, 0.35, 1]
+        grow.duration = 0.28
+        grow.timingFunctions = [CAMediaTimingFunction(name: .easeOut), CAMediaTimingFunction(name: .easeInEaseOut)]
+        let tint = CABasicAnimation(keyPath: "fillColor")
+        tint.fromValue = color.withAlphaComponent(0.9).cgColor
+        tint.duration = 0.35
+        for l in [disc, text] as [CALayer] { l.add(grow, forKey: "pop") }
+        disc.add(tint, forKey: "tint")
+    }
+
+    /// Puts the layers in the state's look. Animations are one-shot and short; none repeats.
+    private func refresh(animated: Bool = true) {
+        let fill: NSColor = pressed ? .systemRed : recording ? .systemPurple : moveMode ? .systemBlue : ready ? .black : .systemOrange
+        let alpha: CGFloat = pressed || recording ? 0.85 : 0.55
+        let glyph = recording ? "⌨" : moveMode ? "✥" : !ready ? "!" : pressed ? label : shownGlyph ?? label
+        CATransaction.begin()
+        CATransaction.setDisableActions(!animated)
+        CATransaction.setAnimationDuration(0.15)
+        disc.fillColor = fill.withAlphaComponent(alpha).cgColor
+        let scale: CGFloat = pressed ? 1.08 : 1
+        for l in [disc, text] as [CALayer] {
+            l.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+            l.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            l.setAffineTransform(CGAffineTransform(scaleX: scale, y: scale))
+        }
+        let size = bounds.height * (glyph.count > 2 ? 0.26 : 0.42)
+        let font = NSFont.systemFont(ofSize: size, weight: .semibold)
+        text.font = font
+        text.fontSize = size
+        text.string = glyph
+        let lineHeight = ceil(font.ascender - font.descender)
+        text.bounds = CGRect(x: 0, y: 0, width: bounds.width, height: lineHeight)
+        CATransaction.commit()
     }
 
     private func begin(_ source: Source, at point: NSPoint) {
@@ -585,6 +704,7 @@ final class ButtonView: NSView {
         guard active == source else { return }
         active = nil
         if dragStart != nil { dragStart = nil; onMoved() } else { onUp() }
+        if shownGlyph != nil { scheduleRestore() }
     }
 
     func touches(_ event: NSEvent) {
@@ -741,6 +861,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         config.maxTaps = settings.maxTaps
         config.swipes = settings.swipes
         config.instant = settings.instant
+        config.pressAtOnce = settings.pressesAtOnce
+        config.quietWindow = max(config.tapInterval, NSEvent.doubleClickInterval)
         machine.config = config
     }
 
@@ -810,7 +932,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func fire(_ g: GestureKind) {
         guard let c = settings.chord(for: g) else { return }
-        button.flash()
+        button.showAction(chordGlyph(c))
         send(c, down: true)
         send(c, down: false)
     }
@@ -938,7 +1060,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(gestureMenu(g))
         }
         if !settings.instant {
-            let note = NSMenuItem(title: "设了双击、三击或滑动后，按住要等 0.25 秒才算按住", action: nil, keyEquivalent: "")
+            menu.addItem(.separator())
+            let eager = NSMenuItem(title: "按下立即按键（按住更跟手）", action: #selector(togglePressAtOnce), keyEquivalent: "")
+            eager.target = self
+            eager.state = settings.pressesAtOnce ? .on : .off
+            if !settings.pressAtOnceAllowed { eager.isEnabled = false }
+            menu.addItem(eager)
+            let why = settings.pressAtOnceAllowed
+                ? (settings.pressesAtOnce ? "手指一碰就按下按住的键；是点击或滑动时，先松开再发它们的键"
+                                          : "关闭时：按住要等 0.25 秒才按下")
+                : "单击设成了别的键时不能用：每次按下都会先按一下按住的键"
+            let note = NSMenuItem(title: why, action: nil, keyEquivalent: "")
             note.isEnabled = false
             menu.addItem(note)
         }
@@ -967,6 +1099,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func choose(_ sender: NSMenuItem) {
         guard let choice = sender.representedObject as? Choice else { return }
         if let a = choice.action { setAction(choice.gesture, a) } else { startRecording(for: choice.gesture) }
+    }
+
+    @objc func togglePressAtOnce() {
+        settings.pressAtOnce.toggle()
+        saveSettings()
     }
 
     @objc func toggleMove() {

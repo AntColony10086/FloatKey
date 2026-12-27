@@ -310,6 +310,94 @@ do {
     check(m.up(time: 1) == [.holdEnded], "and it ends on lift")
 }
 
+// MARK: Press at once
+
+var eager = full
+eager.pressAtOnce = true
+
+do {
+    // A hold: keys down with the finger, no 0.25 s wait, and only one down/up pair.
+    let r = run(eager, [d(0), u(2)])
+    check(outs(r) == [.holdBegan, .holdEnded], "press at once: a hold is one down and one up, got \(outs(r))")
+    check(r[0].0 == 0, "press at once: keys go down with the finger")
+    check(r[1].0 == 2, "press at once: keys come up with the finger")
+}
+
+do {
+    // A single tap: it was the short press. Nothing else is sent, and nothing waits.
+    let r = run(eager, [d(0), u(0.1)])
+    check(outs(r) == [.holdBegan, .holdEnded], "press at once: a single tap is just the short press, got \(outs(r))")
+}
+
+do {
+    // A double tap: the first touch pressed, is let go, and then the double tap goes (Return), not a second press.
+    let r = run(eager, [d(0), u(0.1), d(0.25), u(0.33)])
+    check(outs(r) == [.holdBegan, .holdEnded, .taps(2)], "press at once: double tap, got \(outs(r))")
+    // A triple tap.
+    let t = run(eager, [d(0), u(0.08), d(0.2), u(0.28), d(0.4), u(0.48)])
+    check(outs(t) == [.holdBegan, .holdEnded, .taps(3)], "press at once: triple tap, got \(outs(t))")
+}
+
+do {
+    // A swipe: the press is let go first, then the swipe's keys.
+    let r = run(eager, [d(0), mv(0.05, -30, 0), u(0.1)])
+    check(outs(r) == [.holdBegan, .holdEnded, .swipe(.left)], "press at once: swipe lets go first, got \(outs(r))")
+}
+
+do {
+    // Right after a tap or swipe, the next touch does not press at once, so short presses never make a double click.
+    let r = run(eager, [d(0), mv(0.05, -30, 0), u(0.1), d(0.3), u(2)])
+    check(outs(r) == [.holdBegan, .holdEnded, .swipe(.left), .holdBegan, .holdEnded], "a hold just after a swipe still works, got \(outs(r))")
+    check(r[3].0 == 0.55, "a hold just after a swipe waits the 0.25 s, as without press at once, got \(r[3].0)")
+    // After the quiet window, touches press at once again.
+    let q = run(eager, [d(0), u(0.1), d(2), u(4)])
+    check(q.filter { $0.1 == .holdBegan }.map(\.0) == [0, 2], "after a pause, touches press at once again")
+}
+
+do {
+    // Tap then hold: the second touch joins the pending tap and does not press at once; it becomes a hold at 0.25 s.
+    let r = run(eager, [d(0), u(0.1), d(0.25), u(2)])
+    check(outs(r) == [.holdBegan, .holdEnded, .holdBegan, .holdEnded], "tap then hold, got \(outs(r))")
+}
+
+do {
+    // reset lets go of a press at once.
+    let m = GestureMachine(config: eager)
+    check(m.down(at: origin, time: 0) == [.holdBegan], "press at once on down")
+    check(m.reset() == [.holdEnded], "reset lets go of a press at once")
+}
+
+do {
+    // Which settings press at once.
+    var s = GestureSettings(stored: nil, fallbackHold: Chord(legacy: "rightoption"))
+    s.actions[.tap2] = .chord(Chord(mods: [], key: 36))
+    check(s.pressesAtOnce, "a hold with double tap presses at once by default")
+    s.actions[.tap1] = Action.none
+    check(s.pressesAtOnce, "single tap set to nothing still presses at once")
+    s.actions[.tap1] = .chord(Chord(mods: [], key: 49))
+    check(!s.pressesAtOnce && !s.pressAtOnceAllowed, "a single tap of other keys cannot press at once")
+    s.actions[.tap1] = .sameAsHold
+    s.pressAtOnce = false
+    check(!s.pressesAtOnce, "press at once can be turned off")
+    check(GestureSettings(stored: s.stored, fallbackHold: nil).pressAtOnce == false, "press at once setting survives storing")
+}
+
+// MARK: Glyphs
+
+do {
+    let cmd = mod(named: "leftcommand")!, shift = mod(named: "leftshift")!, opt = mod(named: "leftoption")!
+    check(chordGlyph(Chord(mods: [], key: 36)) == "↩", "Return shows ↩")
+    check(chordGlyph(Chord(mods: [], key: 49)) == "␣", "Space shows ␣")
+    check(chordGlyph(Chord(mods: [], key: 51)) == "⌫", "Delete shows ⌫")
+    check(chordGlyph(Chord(mods: [opt], key: 51)) == "⌫", "Option-Delete shows ⌫")
+    check(chordGlyph(Chord(mods: [cmd], key: 6)) == "↶", "Undo shows ↶")
+    check(chordGlyph(Chord(mods: [cmd, shift], key: 6)) == "↷", "Redo shows ↷")
+    check(chordGlyph(Chord(mods: [mod(named: "rightcommand")!], key: 8)) == "📋", "right ⌘C is still copy")
+    check(chordGlyph(Chord(mods: [cmd], key: 9)) == "📥", "Paste has a glyph")
+    check(chordGlyph(Chord(mods: [], key: 79)) == "F18", "other keys show their name")
+    check(chordGlyph(Chord(mods: [shift], key: 36)) == Chord(mods: [shift], key: 36).display, "⇧Return is not plain Return")
+}
+
 // MARK: Gesture settings
 
 do {
