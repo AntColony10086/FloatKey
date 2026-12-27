@@ -370,7 +370,7 @@ struct GestureConfig: Equatable {
     var instant = true
     var holdDelay: TimeInterval = 0.25    // a touch still and down this long is a hold
     var tapInterval: TimeInterval = 0.3   // the next tap of a double or triple tap comes within this
-    var slop: CGFloat = 10                // a tap or hold may wander this far
+    var slop: CGFloat = 10                // a tap may wander this far (a hold may wander up to a swipe)
     var swipeDistance: CGFloat = 24       // a swipe goes this far
 }
 
@@ -394,7 +394,7 @@ final class GestureMachine {
 
     var deadline: TimeInterval? {
         var times: [TimeInterval] = []
-        if case .undecided(_, let holdAt?, false) = phase { times.append(holdAt) }
+        if case .undecided(_, let holdAt?, _) = phase { times.append(holdAt) }
         if let tapsDueAt { times.append(tapsDueAt) }
         return times.min()
     }
@@ -446,7 +446,8 @@ final class GestureMachine {
 
     func tick(time: TimeInterval) -> [GestureOutput] {
         var out: [GestureOutput] = []
-        if case .undecided(_, let holdAt?, false) = phase, time >= holdAt {
+        // A finger that drifted but did not swipe is still a hold: pressing on glass is never perfectly still.
+        if case .undecided(_, let holdAt?, _) = phase, time >= holdAt {
             phase = .holding
             out += flush() + [.holdBegan]  // taps before this touch were complete
         }
@@ -469,6 +470,14 @@ final class GestureMachine {
         defer { pendingTaps = 0 }
         return [.taps(pendingTaps)]
     }
+}
+
+/// A timer that also fires while AppKit tracks a touch or a mouse drag, when the run loop is not in its default mode.
+@discardableResult
+func commonTimer(_ interval: TimeInterval, _ block: @escaping () -> Void) -> Timer {
+    let timer = Timer(timeInterval: max(0, interval), repeats: false) { _ in block() }
+    RunLoop.main.add(timer, forMode: .common)
+    return timer
 }
 
 // MARK: - Windows
@@ -540,7 +549,7 @@ final class ButtonView: NSView {
     func flash() {
         flashing = true
         flashTimer?.invalidate()
-        flashTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { [weak self] _ in self?.flashing = false }
+        flashTimer = commonTimer(0.15) { [weak self] in self?.flashing = false }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -761,11 +770,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         perform(machine.down(at: p, time: now()))
     }
 
-    func touchMoved(_ p: NSPoint) { perform(machine.move(to: p, time: now())) }
-    func touchUp() { perform(machine.up(time: now())) }
+    // The machine first catches up with the clock: a hold that fell due goes down before the move or lift is judged.
+    func touchMoved(_ p: NSPoint) { perform(machine.tick(time: now()) + machine.move(to: p, time: now())) }
+    func touchUp() { perform(machine.tick(time: now()) + machine.up(time: now())) }
 
     func perform(_ outputs: [GestureOutput]) {
         for output in outputs {
+            NSLog("FloatKey: %@", "\(output)")
             switch output {
             case .holdBegan: holdDown()
             case .holdEnded: holdUp()
@@ -777,7 +788,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         tickTimer?.invalidate()
         tickTimer = nil
         if let deadline = machine.deadline {
-            tickTimer = Timer.scheduledTimer(withTimeInterval: max(0, deadline - now()), repeats: false) { [weak self] _ in
+            tickTimer = commonTimer(deadline - now()) { [weak self] in
                 guard let self else { return }
                 self.perform(self.machine.tick(time: self.now()))
             }
@@ -809,9 +820,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         held = c
         button.pressed = true
         send(c, down: true)
-        safety = Timer.scheduledTimer(withTimeInterval: max(1, defaults.double(forKey: "MaxHold")), repeats: false) { [weak self] _ in
-            self?.letGo()
-        }
+        safety = commonTimer(max(1, defaults.double(forKey: "MaxHold"))) { [weak self] in self?.letGo() }
     }
 
     func holdUp() {

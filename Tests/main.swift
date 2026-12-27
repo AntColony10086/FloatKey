@@ -266,8 +266,13 @@ do {
     check(outs(run(full, [d(0), mv(0.1, 4, 3), mv(0.4, 6, -2), u(2)])) == [.holdBegan, .holdEnded], "a wobbling hold is a hold")
     // Once held, moving far does not make it a swipe.
     check(outs(run(full, [d(0), mv(0.5, 80, 0), u(2)])) == [.holdBegan, .holdEnded], "moving after the hold began keeps the hold")
-    // Wandering past the tap slop but short of a swipe: nothing.
+    // Wandering past the tap slop but short of a swipe, lifted quickly: nothing.
     check(outs(run(full, [d(0), mv(0.05, 15, 0), u(0.15)])) == [], "a drag too short for a swipe and too long for a tap does nothing")
+    // The bug of 0.3.0: a finger that drifts past the tap slop early, then stays down, must still be a hold.
+    check(outs(run(full, [d(0), mv(0.03, 12, 5), mv(0.1, 16, 8), u(2)])) == [.holdBegan, .holdEnded],
+          "a hold whose finger drifted early is still a hold, got \(outs(run(full, [d(0), mv(0.03, 12, 5), mv(0.1, 16, 8), u(2)])))")
+    // A drifted press that stays down past the hold time and then swipes is still a hold (the swipe comes too late).
+    check(outs(run(full, [d(0), mv(0.05, 15, 0), mv(0.5, 60, 0), u(1)])) == [.holdBegan, .holdEnded], "a late swipe during a hold is ignored")
 }
 
 do {
@@ -294,6 +299,15 @@ do {
     _ = m.down(at: origin, time: 1); _ = m.up(time: 1.1)
     check(m.reset() == [] && m.deadline == nil, "reset drops pending taps without sending them")
     check(m.up(time: 2) == [], "an up after reset does nothing")
+}
+
+do {
+    // A late timer: the hold fell due but tick did not run before the next move. The app calls tick first.
+    let m = GestureMachine(config: full)
+    _ = m.down(at: origin, time: 0)
+    let late = m.tick(time: 0.6) + m.move(to: at(30, 0), time: 0.6)
+    check(late == [.holdBegan], "a hold that fell due wins over a swipe that comes after it, got \(late)")
+    check(m.up(time: 1) == [.holdEnded], "and it ends on lift")
 }
 
 // MARK: Gesture settings
