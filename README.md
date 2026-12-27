@@ -62,15 +62,21 @@ cd FloatKey
 
 ### 使用
 
-状态栏里有一个 ◉ 图标，点开后有这些选项：
+状态栏里有一个 ◉ 图标，点开后从上到下是：
 
-- **按住 / 单击 / 双击 / 三击 / 上滑 / 下滑 / 左滑 / 右滑**：每一项后面显示现在的设置，点进去可以：
-  - **录制按键…**：悬浮球变成紫色 ⌨ 后，在键盘上按下要录制的键或组合键，录好后会提示「已录制：…」。录制期间按的键不会输入到其他程序里。点一下悬浮球，或者 15 秒内不按任何键，就会取消
-  - 从常用按键里直接选
-  - **同按住的按键**、**无**
-- **移动悬浮球**：按钮变成蓝色后拖到新位置，再点一次这个菜单就固定了
-- **隐藏 / 显示悬浮球**
-- **退出 FloatKey**：直到下次登录才会再启动
+1. **⚠️ 未授权**：只在缺少辅助功能权限时出现，点它打开设置
+2. **隐藏 / 显示悬浮球**
+3. **移动悬浮球**：按钮变成蓝色后拖到新位置，再点「完成移动」就固定了
+4. **点按**：按住、单击、双击、三击
+5. **滑动**：上滑、下滑、左滑、右滑
+
+   每个手势后面显示现在的设置，点进去可以：
+   - **录制按键…**：悬浮球变成紫色 ⌨ 后，在键盘上按下要录制的键或组合键，录好后会提示「已录制：…」。录制期间按的键不会输入到其他程序里。点一下悬浮球，或者 15 秒内不按任何键，就会取消
+   - 从常用按键里直接选
+   - **同按住的按键**、**无**
+   - 滑动还有 **滑动后不松手：连续发送**
+6. **选项**：按下立即按键、按钮图标
+7. **退出 FloatKey**：直到下次登录才会再启动。最下面显示版本号
 
 按钮颜色的含义：黑色是就绪，红色是正在按住（按钮会稍微放大），绿色闪一下是单击、双击、三击或滑动已发送，紫色是正在录制，蓝色是移动模式，橙色 **!** 是缺少辅助功能权限。
 
@@ -162,15 +168,21 @@ On first launch the button shows an orange **!**. Turn FloatKey on in System Set
 
 ### Use
 
-The ◉ item in the menu bar has these options:
+The ◉ item in the menu bar, from top to bottom:
 
-- **按住 / 单击 / 双击 / 三击 / 上滑 / 下滑 / 左滑 / 右滑** (one item per gesture, showing its current keys), each with:
-  - **录制按键… (Record Key)**: the button turns purple ⌨; press a key or combination on the keyboard and a hint confirms what was recorded. Keys pressed while recording are not typed into other apps. Touch the button, or wait 15 seconds, to cancel
-  - a list of common keys
-  - **同按住的按键 (same as hold)**, **无 (nothing)**
-- **移动悬浮球 (Move)**: the button turns blue; drag it, then choose the item again to lock it in place
-- **隐藏 / 显示悬浮球 (Hide / Show)**
-- **退出 FloatKey (Quit)**: it stays off until the next login
+1. **⚠️ 未授权 (Not permitted)**: only when Accessibility permission is missing; opens the setting
+2. **隐藏 / 显示悬浮球 (Hide / Show)**
+3. **移动悬浮球 (Move)**: the button turns blue; drag it, then choose 完成移动 (Done) to lock it in place
+4. **点按 (Taps)**: hold, tap, double tap, triple tap
+5. **滑动 (Swipes)**: up, down, left, right
+
+   Each gesture shows its current keys, and opens to:
+   - **录制按键… (Record Key)**: the button turns purple ⌨; press a key or combination on the keyboard and a hint confirms what was recorded. Keys pressed while recording are not typed into other apps. Touch the button, or wait 15 seconds, to cancel
+   - a list of common keys
+   - **同按住的按键 (same as hold)**, **无 (nothing)**
+   - for swipes, **滑动后不松手：连续发送 (repeat while held)**
+6. **选项 (Options)**: press at once, button icon
+7. **退出 FloatKey (Quit)**: it stays off until the next login. The version is shown below it
 
 Button colors: black means ready, red means held (the button grows a little), a green flash means a tap or swipe was sent, purple means recording, blue means move mode, and an orange **!** means Accessibility permission is missing.
 

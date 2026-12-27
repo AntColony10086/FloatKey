@@ -525,5 +525,55 @@ do {
     check(Chord(stored: ["mods": ["leftcommand"], "key": "9"]) == Chord(mods: [mod(named: "leftcommand")!], key: 9), "a hand-written key code string reads")
 }
 
+// MARK: Menu order
+
+/// The menu as plain lines: "---" for a separator, "# title" for a section header, otherwise the title.
+func lines(_ menu: NSMenu) -> [String] {
+    menu.items.map { $0.isSeparatorItem ? "---" : $0.isSectionHeader ? "# \($0.title)" : $0.title }
+}
+
+do {
+    _ = NSApplication.shared
+    let app = AppDelegate()
+    app.button = ButtonView(frame: NSRect(x: 0, y: 0, width: 64, height: 64))
+    app.settings = GestureSettings(stored: nil, fallbackHold: Chord(legacy: "rightoption"))
+    app.settings.actions[.tap2] = .chord(Chord(mods: [], key: 36))
+    let menu = NSMenu()
+
+    app.buildMenu(menu, .init(visible: true, moving: false, permitted: true, version: "9.9"))
+    let l = lines(menu)
+    check(l.first == "隐藏悬浮球", "show/hide comes first, got \(l.first ?? "nothing")")
+    check(l.count > 1 && l[1] == "移动悬浮球", "move comes second")
+    let pos = { (prefix: String) in l.firstIndex { $0.hasPrefix(prefix) } ?? -1 }
+    check(pos("# 点按") < pos("按住：") && pos("按住：") < pos("单击：") && pos("单击：") < pos("双击：") && pos("双击：") < pos("三击："),
+          "taps in order under 点按")
+    check(pos("三击：") < pos("# 滑动") && pos("# 滑动") < pos("上滑：") && pos("上滑：") < pos("下滑：")
+          && pos("下滑：") < pos("左滑：") && pos("左滑：") < pos("右滑："), "swipes in order under 滑动")
+    check(pos("右滑：") < pos("# 选项") && pos("# 选项") < pos("按下立即按键") && pos("按下立即按键") < pos("按钮图标："),
+          "options come after the gestures")
+    check(pos("按钮图标：") < pos("退出 FloatKey") && l.last == "版本 9.9", "quit and the version come last")
+    check(!l.contains { $0.contains("未授权") }, "no permission warning when permitted")
+    check(l.filter { $0 == "---" }.count == 3, "three separators: button / gestures / options / quit")
+    check(zip(l, l.dropFirst()).allSatisfy { !($0 == "---" && $1 == "---") }, "no doubled separators")
+
+    // Without the permission, the warning is the very first item.
+    app.buildMenu(menu, .init(visible: true, moving: false, permitted: false, version: nil))
+    let w = lines(menu)
+    check(w.first?.contains("未授权") == true && w.count > 2 && w[1] == "---" && w[2] == "隐藏悬浮球", "permission warning first, then the button")
+    check(w.last == "退出 FloatKey", "without a version, quit is last")
+
+    // The labels follow the state.
+    app.buildMenu(menu, .init(visible: false, moving: true, permitted: true, version: nil))
+    let h = lines(menu)
+    check(h.first == "显示悬浮球" && h[1] == "完成移动", "hidden: 显示悬浮球; moving: 完成移动")
+    check(menu.items[1].state == .on, "move shows a check while moving")
+
+    // With only a hold and a plain tap (instant), the press-at-once option is not shown.
+    app.settings = GestureSettings(stored: nil, fallbackHold: Chord(legacy: "rightoption"))
+    app.buildMenu(menu, .init(visible: true, moving: false, permitted: true, version: nil))
+    check(!lines(menu).contains { $0.hasPrefix("按下立即按键") }, "press at once hidden when there is nothing to tell apart")
+    check(lines(menu).contains { $0.hasPrefix("按钮图标：") }, "the icon option is always there")
+}
+
 print(failures == 0 ? "all tests passed" : "\(failures) test(s) failed")
 exit(failures == 0 ? 0 : 1)

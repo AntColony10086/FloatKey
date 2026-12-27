@@ -1127,49 +1127,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
+    /// What the menu depends on besides the gesture settings.
+    struct MenuState {
+        var visible: Bool      // the button is on screen
+        var moving: Bool       // move mode is on
+        var permitted: Bool    // Accessibility permission is granted
+        var version: String?
+    }
+
     // The menu is rebuilt each time it opens, so it always shows the current state.
     func menuNeedsUpdate(_ menu: NSMenu) {
+        buildMenu(menu, MenuState(visible: panel.isVisible, moving: button.moveMode, permitted: CGPreflightPostEventAccess(),
+                                  version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String))
+    }
+
+    /// Top to bottom: what blocks everything, what is used most, what each gesture does, options set once, quitting.
+    func buildMenu(_ menu: NSMenu, _ state: MenuState) {
         menu.removeAllItems()
-        for g in GestureKind.allCases {
-            if g == .swipeUp { menu.addItem(.separator()) }
-            menu.addItem(gestureMenu(g))
+        func header(_ title: String) {
+            if #available(macOS 14, *) { menu.addItem(.sectionHeader(title: title)) }
         }
-        if !settings.instant {
+        func add(_ title: String, _ action: Selector?, on: Bool = false) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.state = on ? .on : .off
+            menu.addItem(item)
+            return item
+        }
+
+        // Nothing works without the permission, so say so first.
+        if !state.permitted {
+            _ = add("⚠️ 未授权：打开「辅助功能」设置…", #selector(openPrivacy))
             menu.addItem(.separator())
-            let eager = NSMenuItem(title: "按下立即按键（按住更跟手）", action: #selector(togglePressAtOnce), keyEquivalent: "")
-            eager.target = self
-            eager.state = settings.pressesAtOnce ? .on : .off
-            if !settings.pressAtOnceAllowed { eager.isEnabled = false }
-            menu.addItem(eager)
+        }
+
+        // The button itself.
+        _ = add(state.visible ? "隐藏悬浮球" : "显示悬浮球", #selector(toggleShown))
+        _ = add(state.moving ? "完成移动" : "移动悬浮球", #selector(toggleMove), on: state.moving)
+
+        // What each gesture does.
+        menu.addItem(.separator())
+        header("点按")
+        for g in [GestureKind.hold, .tap1, .tap2, .tap3] { menu.addItem(gestureMenu(g)) }
+        header("滑动")
+        for g in [GestureKind.swipeUp, .swipeDown, .swipeLeft, .swipeRight] { menu.addItem(gestureMenu(g)) }
+
+        // Options that are set once.
+        menu.addItem(.separator())
+        header("选项")
+        if !settings.instant {
+            let eager = add("按下立即按键（按住更跟手）", #selector(togglePressAtOnce), on: settings.pressesAtOnce)
+            eager.isEnabled = settings.pressAtOnceAllowed
             let why = settings.pressAtOnceAllowed
-                ? (settings.pressesAtOnce ? "手指一碰就按下按住的键；是点击或滑动时，先松开再发它们的键"
-                                          : "关闭时：按住要等 0.25 秒才按下")
-                : "单击设成了别的键时不能用：每次按下都会先按一下按住的键"
-            let note = NSMenuItem(title: why, action: nil, keyEquivalent: "")
-            note.isEnabled = false
-            menu.addItem(note)
+                ? (settings.pressesAtOnce ? "手指一碰就按下；是点击或滑动时，先松开再发它们的键" : "关闭时：按住要等 0.25 秒才按下")
+                : "单击设成了别的键时不能用"
+            if #available(macOS 14.4, *) {
+                eager.subtitle = why
+            } else {
+                let note = NSMenuItem(title: why, action: nil, keyEquivalent: "")
+                note.isEnabled = false
+                menu.addItem(note)
+            }
         }
-
-        menu.addItem(.separator())
         menu.addItem(iconMenu())
-        let moveItem = NSMenuItem(title: "移动悬浮球", action: #selector(toggleMove), keyEquivalent: "")
-        moveItem.target = self
-        moveItem.state = button.moveMode ? .on : .off
-        menu.addItem(moveItem)
-
-        let showItem = NSMenuItem(title: panel.isVisible ? "隐藏悬浮球" : "显示悬浮球", action: #selector(toggleShown), keyEquivalent: "")
-        showItem.target = self
-        menu.addItem(showItem)
 
         menu.addItem(.separator())
-        if !CGPreflightPostEventAccess() {
-            let perm = NSMenuItem(title: "未授权：打开「辅助功能」设置…", action: #selector(openPrivacy), keyEquivalent: "")
-            perm.target = self
-            menu.addItem(perm)
+        _ = add("退出 FloatKey", #selector(quit))
+        if let version = state.version {
+            let v = NSMenuItem(title: "版本 \(version)", action: nil, keyEquivalent: "")
+            v.isEnabled = false
+            menu.addItem(v)
         }
-        let quit = NSMenuItem(title: "退出 FloatKey", action: #selector(quit), keyEquivalent: "")
-        quit.target = self
-        menu.addItem(quit)
     }
 
     @objc private func choose(_ sender: NSMenuItem) {
