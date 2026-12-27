@@ -158,5 +158,176 @@ do {
     check(got == Chord(mods: [lShift], key: 0), "⇧A recorded even when shift is released before A")
 }
 
+// MARK: Gestures
+
+let origin = CGPoint(x: 100, y: 100)
+func at(_ dx: CGFloat, _ dy: CGFloat) -> CGPoint { CGPoint(x: origin.x + dx, y: origin.y + dy) }
+
+/// Runs a script of touches against a machine, calling tick at every deadline that falls due, as the app's timer would.
+/// Steps: ("d", t) down, ("u", t) up, ("m", t, dx, dy) move, ("w", t) just let time pass to t.
+func run(_ config: GestureConfig, _ steps: [(String, TimeInterval, CGFloat, CGFloat)]) -> [(TimeInterval, GestureOutput)] {
+    let m = GestureMachine(config: config)
+    var out: [(TimeInterval, GestureOutput)] = []
+    func advance(to t: TimeInterval) {
+        while let d = m.deadline, d <= t { out += m.tick(time: d).map { (d, $0) } }
+    }
+    for (kind, t, dx, dy) in steps {
+        advance(to: t)
+        switch kind {
+        case "d": out += m.down(at: at(dx, dy), time: t).map { (t, $0) }
+        case "u": out += m.up(time: t).map { (t, $0) }
+        case "m": out += m.move(to: at(dx, dy), time: t).map { (t, $0) }
+        default: break
+        }
+    }
+    advance(to: 1_000)
+    return out
+}
+func d(_ t: TimeInterval) -> (String, TimeInterval, CGFloat, CGFloat) { ("d", t, 0, 0) }
+func u(_ t: TimeInterval) -> (String, TimeInterval, CGFloat, CGFloat) { ("u", t, 0, 0) }
+func mv(_ t: TimeInterval, _ dx: CGFloat, _ dy: CGFloat) -> (String, TimeInterval, CGFloat, CGFloat) { ("m", t, dx, dy) }
+func outs(_ r: [(TimeInterval, GestureOutput)]) -> [GestureOutput] { r.map(\.1) }
+
+var full = GestureConfig()
+full.maxTaps = 3; full.swipes = true; full.instant = false
+var instant = GestureConfig()  // hold + plain tap of the same keys: the 0.2 behavior
+
+do {
+    // Instant mode: keys go down the moment the finger does, whatever happens next.
+    let r = run(instant, [d(0), u(0.05)])
+    check(outs(r) == [.holdBegan, .holdEnded], "instant: a quick tap is keys down and up")
+    check(r.first?.0 == 0, "instant: keys go down at once, no 0.25 s wait")
+    check(outs(run(instant, [d(0), mv(0.1, 80, 0), u(2)])) == [.holdBegan, .holdEnded], "instant: moving does not interrupt")
+}
+
+do {
+    // A hold: still and down past 0.25 s.
+    let r = run(full, [d(0), u(3)])
+    check(outs(r) == [.holdBegan, .holdEnded], "hold: down, then up when the finger lifts, got \(outs(r))")
+    check(r[0].0 == 0.25, "hold begins at 0.25 s, got \(r[0].0)")
+    check(r[1].0 == 3, "hold ends when the finger lifts")
+}
+
+do {
+    let r = run(full, [d(0), u(0.1)])
+    check(outs(r) == [.taps(1)], "a single tap")
+    check(abs(r[0].0 - 0.4) < 1e-9, "a single tap is sent once the double-tap wait (0.3 s) has passed, got \(r[0].0)")
+}
+
+do {
+    check(outs(run(full, [d(0), u(0.1), d(0.25), u(0.33)])) == [.taps(2)], "a double tap")
+    let r = run(full, [d(0), u(0.08), d(0.2), u(0.28), d(0.4), u(0.48)])
+    check(outs(r) == [.taps(3)], "a triple tap")
+    check(r[0].0 == 0.48, "the third tap is sent at once: no fourth can follow, got \(r[0].0)")
+}
+
+do {
+    // Two taps too far apart are two single taps.
+    check(outs(run(full, [d(0), u(0.1), d(0.6), u(0.7)])) == [.taps(1), .taps(1)], "slow taps are separate singles")
+}
+
+do {
+    // With at most double taps, the second tap is sent at once.
+    var two = full; two.maxTaps = 2
+    let r = run(two, [d(0), u(0.1), d(0.2), u(0.28)])
+    check(outs(r) == [.taps(2)] && r[0].0 == 0.28, "with nothing past double, a double tap is sent without waiting")
+    // With only single taps, a tap is sent the moment the finger lifts.
+    var one = full; one.maxTaps = 1
+    let r1 = run(one, [d(0), u(0.1)])
+    check(outs(r1) == [.taps(1)] && r1[0].0 == 0.1, "with only single taps, no double-tap wait")
+}
+
+do {
+    // Tap, then hold: the tap goes first, then the hold.
+    let r = run(full, [d(0), u(0.1), d(0.25), u(2)])
+    check(outs(r) == [.taps(1), .holdBegan, .holdEnded], "tap then hold: tap first, then hold, got \(outs(r))")
+}
+
+do {
+    // A hold right after a tap does not count the hold's touch as a tap.
+    let r = run(full, [d(0), u(0.1), d(0.2), u(1), d(5), u(5.05)])
+    check(outs(r) == [.taps(1), .holdBegan, .holdEnded, .taps(1)], "holds and taps stay apart, got \(outs(r))")
+}
+
+do {
+    // Swipes in four directions; y is up, as on screen.
+    check(outs(run(full, [d(0), mv(0.05, 30, 2), u(0.1)])) == [.swipe(.right)], "swipe right")
+    check(outs(run(full, [d(0), mv(0.05, -30, 3), u(0.1)])) == [.swipe(.left)], "swipe left")
+    check(outs(run(full, [d(0), mv(0.05, 1, 30), u(0.1)])) == [.swipe(.up)], "swipe up")
+    check(outs(run(full, [d(0), mv(0.05, 2, -30), u(0.1)])) == [.swipe(.down)], "swipe down")
+    // A swipe only counts once: the rest of that touch does nothing.
+    check(outs(run(full, [d(0), mv(0.05, 30, 0), mv(0.1, 90, 0), mv(0.2, 0, 90), u(0.3)])) == [.swipe(.right)], "one swipe per touch")
+    // A swipe never becomes a hold, even if the finger rests afterwards.
+    check(outs(run(full, [d(0), mv(0.05, 30, 0), u(3)])) == [.swipe(.right)], "a swipe that rests is not a hold")
+}
+
+do {
+    // A small wobble while holding is still a hold.
+    check(outs(run(full, [d(0), mv(0.1, 4, 3), mv(0.4, 6, -2), u(2)])) == [.holdBegan, .holdEnded], "a wobbling hold is a hold")
+    // Once held, moving far does not make it a swipe.
+    check(outs(run(full, [d(0), mv(0.5, 80, 0), u(2)])) == [.holdBegan, .holdEnded], "moving after the hold began keeps the hold")
+    // Wandering past the tap slop but short of a swipe: nothing.
+    check(outs(run(full, [d(0), mv(0.05, 15, 0), u(0.15)])) == [], "a drag too short for a swipe and too long for a tap does nothing")
+}
+
+do {
+    // Without swipes, a drifting finger is still a hold (voice input with a shaky hand).
+    var noSwipe = full; noSwipe.swipes = false
+    check(outs(run(noSwipe, [d(0), mv(0.1, 40, 40), u(2)])) == [.holdBegan, .holdEnded], "without swipes, drift does not cancel a hold")
+    check(outs(run(noSwipe, [d(0), mv(0.05, 40, 0), u(0.1)])) == [.taps(1)], "without swipes, a moving tap is still a tap")
+}
+
+do {
+    // Without a hold, a long press is nothing, and pending taps are still sent.
+    var noHold = full; noHold.holdEnabled = false
+    // With no hold to tell it from, a slow press is just a tap: forgiving on a touchscreen.
+    check(outs(run(noHold, [d(0), u(2)])) == [.taps(1)], "without a hold, a long press counts as a tap")
+    check(outs(run(noHold, [d(0), u(0.1), d(0.2), u(0.3)])) == [.taps(2)], "without a hold, taps still work")
+}
+
+do {
+    // reset lets go of a hold, and of taps waiting to be sent.
+    let m = GestureMachine(config: full)
+    _ = m.down(at: origin, time: 0)
+    _ = m.tick(time: 0.25)
+    check(m.reset() == [.holdEnded], "reset lets go of a hold")
+    _ = m.down(at: origin, time: 1); _ = m.up(time: 1.1)
+    check(m.reset() == [] && m.deadline == nil, "reset drops pending taps without sending them")
+    check(m.up(time: 2) == [], "an up after reset does nothing")
+}
+
+// MARK: Gesture settings
+
+do {
+    let s0 = GestureSettings(stored: nil, fallbackHold: Chord(legacy: "f18"))
+    check(s0.holdChord == Chord(legacy: "f18"), "0.2 settings: the old key becomes the hold")
+    check(s0.chord(for: .tap1) == Chord(legacy: "f18"), "0.2 settings: a single tap does the same as before")
+    check(s0.instant, "0.2 settings: still instant, nothing changes for existing users")
+    check(GestureSettings(stored: nil, fallbackHold: nil).holdChord == Chord(legacy: "rightoption"), "fresh install holds right Option")
+
+    var s = s0
+    s.actions[.tap2] = .chord(Chord(mods: [], key: 36))
+    check(!s.instant && s.maxTaps == 2 && !s.swipes, "a double tap turns off instant mode")
+    check(s.chord(for: .tap1) == Chord(legacy: "f18"), "a single tap still does the hold's keys")
+    s.actions[.tap3] = .chord(Chord(mods: [], key: 49))
+    check(s.maxTaps == 3, "a triple tap is waited for")
+    s.actions[.swipeLeft] = .chord(Chord(mods: [mod(named: "leftcommand")!], key: 6))
+    check(s.swipes, "a swipe action turns swipes on")
+    check(GestureSettings(stored: s.stored, fallbackHold: nil) == s, "gesture settings survive being stored")
+
+    var t = s0
+    t.actions[.tap1] = Action.none
+    check(t.maxTaps == 0 && !t.instant, "turning a single tap off: taps do nothing, and the hold waits")
+    t.actions[.tap1] = .chord(Chord(mods: [], key: 36))
+    check(t.maxTaps == 1 && !t.instant, "a single tap of other keys tells tap from hold")
+    t.actions[.tap1] = .sameAsHold
+    t.actions[.tap3] = .chord(Chord(mods: [], key: 49))
+    check(t.maxTaps == 3, "a triple tap with no double still waits for three")
+
+    check(Action(stored: "none") == Action.none && Action(stored: "hold") == .sameAsHold, "actions read back")
+    check(Action(stored: 42) == nil, "a malformed action is rejected")
+    check(Chord(stored: ["mods": ["leftcommand"], "key": "9"]) == Chord(mods: [mod(named: "leftcommand")!], key: 9), "a hand-written key code string reads")
+}
+
 print(failures == 0 ? "all tests passed" : "\(failures) test(s) failed")
 exit(failures == 0 ? 0 : 1)

@@ -8,6 +8,22 @@ FloatKey 是 macOS 上的一个悬浮按钮，它的作用等同于键盘上的�
 
 它适合触屏 Mac，或者手边没有键盘的场景。典型用法是触发输入法的语音输入：先在输入法里把语音快捷键设成某个键，例如 F18 或右 Option，再让 FloatKey 发同一个键。
 
+### 手势
+
+一个按钮可以做多件事，每种手势分开设置：
+
+| 手势 | 怎么按 | 例子 |
+|---|---|---|
+| 按住 | 按住不放，一直按着就一直按着键 | 输入法的"按住说话"键，例如右 Option |
+| 单击 | 点一下 | 默认和按住是同一个键 |
+| 双击 | 快速点两下 | 回车 ↩ |
+| 三击 | 快速点三下 | 空格 |
+| 上滑 / 下滑 / 左滑 / 右滑 | 按下后朝一个方向滑一下 | 复制 ⌘C、粘贴 ⌘V、撤销 ⌘Z |
+
+每种手势都可以录制任意按键或组合键，也可以从常用列表里选（回车、空格、删除、复制、粘贴、全选、撤销、方向键等），或者设成「无」。
+
+**关于等待时间**：只设了"按住"和"单击（同按住的按键）"时，手指一碰键就按下，没有延迟，和 0.2 版完全一样。一旦设了双击、三击、滑动，或者单击设成别的键，按钮就要分辨你做的是哪种手势：按住超过 0.25 秒才算按住，单击要等 0.3 秒确认后面没有第二下。如果只设到双击，第二下松开就立刻发送，不再等。
+
 ### 功能
 
 - 按住就是按住键，支持单击、双击、长按
@@ -40,14 +56,15 @@ cd FloatKey
 
 状态栏里有一个 ◉ 图标，点开后有这些选项：
 
-- **当前按键**：显示按钮现在发的是什么
-- **录制按键…**：悬浮球变成紫色 ⌨ 后，在键盘上按下要录制的键或组合键，录好后会提示「已录制：…」。录制期间按的键不会输入到其他程序里。点一下悬浮球，或者 15 秒内不按任何键，就会取消
-- **常用按键**：直接选一个常用键
+- **按住 / 单击 / 双击 / 三击 / 上滑 / 下滑 / 左滑 / 右滑**：每一项后面显示现在的设置，点进去可以：
+  - **录制按键…**：悬浮球变成紫色 ⌨ 后，在键盘上按下要录制的键或组合键，录好后会提示「已录制：…」。录制期间按的键不会输入到其他程序里。点一下悬浮球，或者 15 秒内不按任何键，就会取消
+  - 从常用按键里直接选
+  - **同按住的按键**、**无**
 - **移动悬浮球**：按钮变成蓝色后拖到新位置，再点一次这个菜单就固定了
 - **隐藏 / 显示悬浮球**
 - **退出 FloatKey**：直到下次登录才会再启动
 
-按钮颜色的含义：黑色是就绪，红色是正在按住，紫色是正在录制，蓝色是移动模式，橙色 **!** 是缺少辅助功能权限。
+按钮颜色的含义：黑色是就绪，红色是正在按住，绿色闪一下是单击、双击、三击或滑动已发送，紫色是正在录制，蓝色是移动模式，橙色 **!** 是缺少辅助功能权限。
 
 其他设置用 `defaults` 修改，改完要重启 FloatKey：
 
@@ -84,6 +101,22 @@ FloatKey is a floating on-screen button for macOS that behaves like one key, or 
 
 It is made for touchscreen Macs and for times when no keyboard is attached. A typical use is triggering an input method's voice input. Set the voice shortcut to some key, such as F18 or Right Option, and have FloatKey send that key.
 
+### Gestures
+
+One button can do several things, each set separately:
+
+| Gesture | How | Example |
+|---|---|---|
+| Hold (按住) | press and keep the finger down; the keys stay down as long as it does | an input method's push-to-talk key, e.g. Right Option |
+| Tap (单击) | tap once | by default, the hold's keys |
+| Double tap (双击) | tap twice quickly | Return ↩ |
+| Triple tap (三击) | tap three times quickly | Space |
+| Swipe up / down / left / right | press and flick in one direction | Copy ⌘C, Paste ⌘V, Undo ⌘Z |
+
+Each gesture can record any key or combination, pick from a list of common ones (Return, Space, Delete, Copy, Paste, Select All, Undo, arrows, ...), or do nothing.
+
+**Waiting**: with only a hold and a plain tap of the same keys, the keys go down the instant the finger does, exactly as in 0.2. Once a double or triple tap, a swipe, or a different tap is set, the button has to tell gestures apart: a press counts as a hold after 0.25 s, and a single tap waits 0.3 s for a second one. If nothing past a double tap is set, the second tap is sent the moment the finger lifts.
+
 ### Features
 
 - Press and hold, tap, double-tap and long press, all like a physical key
@@ -116,14 +149,15 @@ On first launch the button shows an orange **!**. Turn FloatKey on in System Set
 
 The ◉ item in the menu bar has these options:
 
-- **当前按键 (Current)**: what the button sends now
-- **录制按键… (Record Key)**: the button turns purple ⌨; press a key or combination on the keyboard and a hint confirms what was recorded. Keys pressed while recording are not typed into other apps. Touch the button, or wait 15 seconds, to cancel
-- **常用按键 (Common Keys)**: pick a common key directly
+- **按住 / 单击 / 双击 / 三击 / 上滑 / 下滑 / 左滑 / 右滑** (one item per gesture, showing its current keys), each with:
+  - **录制按键… (Record Key)**: the button turns purple ⌨; press a key or combination on the keyboard and a hint confirms what was recorded. Keys pressed while recording are not typed into other apps. Touch the button, or wait 15 seconds, to cancel
+  - a list of common keys
+  - **同按住的按键 (same as hold)**, **无 (nothing)**
 - **移动悬浮球 (Move)**: the button turns blue; drag it, then choose the item again to lock it in place
 - **隐藏 / 显示悬浮球 (Hide / Show)**
 - **退出 FloatKey (Quit)**: it stays off until the next login
 
-Button colors: black means ready, red means held, purple means recording, blue means move mode, and an orange **!** means Accessibility permission is missing.
+Button colors: black means ready, red means held, a green flash means a tap or swipe was sent, purple means recording, blue means move mode, and an orange **!** means Accessibility permission is missing.
 
 Other settings are changed with `defaults` and take effect after a restart:
 
@@ -160,7 +194,7 @@ launchctl kickstart -k gui/$(id -u)/local.floatkey
 swiftc Sources/FloatKey.swift Tests/main.swift -o build/tests && build/tests
 ```
 
-The tests cover recording (combinations, lone modifiers, left/right sides, the Globe key, FloatKey's own events) and the order of posted events. They need no permission.
+The tests cover gesture timing (holds, single/double/triple taps, swipes, and how they mix), recording (combinations, lone modifiers, left/right sides, the Globe key, FloatKey's own events), the order of posted events, and reading settings from earlier versions. They need no permission.
 
 ## License
 

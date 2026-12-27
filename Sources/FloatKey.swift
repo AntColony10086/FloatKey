@@ -1,8 +1,9 @@
-// FloatKey: a floating on-screen button that acts as a key or a key combination.
-// Finger (or pen/mouse) down = keys down, finger up = keys up, so tap, double-tap and long-press all reach the
-// focused app exactly as with a real keyboard. The panel never takes focus, so the keys go to the text field you were in.
+// FloatKey: a floating on-screen button for keys and key combinations.
+// Holding it holds keys down for as long as the finger stays (e.g. an input method's push-to-talk key); a single, double
+// or triple tap and four swipes can each send other keys (e.g. double tap = Return). The panel never takes focus, so the
+// keys go to the text field you were in.
 //
-// What the button sends is chosen in the menu-bar item: record it from the keyboard (录制按键…), or pick a common key.
+// Everything is set in the menu-bar item: per gesture, record keys from the keyboard (录制按键…) or pick a common one.
 // Other settings:
 //   defaults write local.floatkey Label 🎤
 //   defaults write local.floatkey Size 64
@@ -98,7 +99,7 @@ struct Chord: Equatable {
     init?(stored: Any?) {
         guard let dict = stored as? [String: Any] else { return nil }
         mods = (dict["mods"] as? [String] ?? []).compactMap(mod(named:))
-        let code = dict["key"] as? Int ?? -1
+        let code = dict["key"] as? Int ?? Int(dict["key"] as? String ?? "") ?? -1
         key = code >= 0 ? CGKeyCode(code) : nil
         if isEmpty { return nil }
     }
@@ -111,12 +112,6 @@ struct Chord: Equatable {
         else { return nil }
     }
 }
-
-let commonChords: [(String, Chord)] = [
-    ("右 Option", Chord(legacy: "rightoption")!), ("左 Option", Chord(legacy: "leftoption")!),
-    ("右 Command", Chord(legacy: "rightcommand")!), ("右 Control", Chord(legacy: "rightcontrol")!),
-    ("右 Shift", Chord(legacy: "rightshift")!), ("Fn", Chord(legacy: "fn")!),
-] + (13...20).map { ("F\($0)", Chord(legacy: "f\($0)")!) }
 
 let globeKeyCode: CGKeyCode = 179
 
@@ -246,6 +241,236 @@ final class Recorder {
     }
 }
 
+// MARK: - Gestures
+
+/// What the button can tell apart. A hold keeps its keys down for as long as the finger stays; the others send their keys once.
+enum GestureKind: String, CaseIterable {
+    case hold, tap1, tap2, tap3, swipeUp, swipeDown, swipeLeft, swipeRight
+
+    var title: String {
+        switch self {
+        case .hold: return "按住"
+        case .tap1: return "单击"
+        case .tap2: return "双击"
+        case .tap3: return "三击"
+        case .swipeUp: return "上滑"
+        case .swipeDown: return "下滑"
+        case .swipeLeft: return "左滑"
+        case .swipeRight: return "右滑"
+        }
+    }
+}
+
+/// What a gesture does.
+enum Action: Equatable {
+    case none
+    case sameAsHold  // the hold's keys, pressed once (a single tap does this unless told otherwise)
+    case chord(Chord)
+
+    var stored: Any {
+        switch self {
+        case .none: return "none"
+        case .sameAsHold: return "hold"
+        case .chord(let c): return c.stored
+        }
+    }
+
+    init?(stored: Any?) {
+        switch stored {
+        case let s as String where s == "none": self = .none
+        case let s as String where s == "hold": self = .sameAsHold
+        default:
+            guard let c = Chord(stored: stored) else { return nil }
+            self = .chord(c)
+        }
+    }
+}
+
+let holdChoices: [(String, Chord)] = [
+    ("右 Option", Chord(legacy: "rightoption")!), ("左 Option", Chord(legacy: "leftoption")!),
+    ("右 Command", Chord(legacy: "rightcommand")!), ("右 Control", Chord(legacy: "rightcontrol")!),
+    ("右 Shift", Chord(legacy: "rightshift")!), ("Fn", Chord(legacy: "fn")!),
+] + (13...20).map { ("F\($0)", Chord(legacy: "f\($0)")!) }
+
+private let cmdKey = mod(named: "leftcommand")!, shiftKey = mod(named: "leftshift")!, optKey = mod(named: "leftoption")!
+let actionChoices: [(String, Chord)] = [
+    ("回车 ↩", Chord(mods: [], key: 36)), ("空格", Chord(mods: [], key: 49)), ("删除 ⌫", Chord(mods: [], key: 51)),
+    ("删除一个词 ⌥⌫", Chord(mods: [optKey], key: 51)), ("Tab ⇥", Chord(mods: [], key: 48)), ("Esc", Chord(mods: [], key: 53)),
+    ("复制 ⌘C", Chord(mods: [cmdKey], key: 8)), ("粘贴 ⌘V", Chord(mods: [cmdKey], key: 9)), ("剪切 ⌘X", Chord(mods: [cmdKey], key: 7)),
+    ("全选 ⌘A", Chord(mods: [cmdKey], key: 0)), ("撤销 ⌘Z", Chord(mods: [cmdKey], key: 6)),
+    ("重做 ⇧⌘Z", Chord(mods: [cmdKey, shiftKey], key: 6)),
+    ("← 左", Chord(mods: [], key: 123)), ("→ 右", Chord(mods: [], key: 124)), ("↑ 上", Chord(mods: [], key: 126)), ("↓ 下", Chord(mods: [], key: 125)),
+]
+
+/// Every gesture's action, and what that means for telling gestures apart.
+struct GestureSettings: Equatable {
+    var actions: [GestureKind: Action]
+
+    static let initial = GestureSettings(actions: [.hold: .chord(Chord(legacy: "rightoption")!), .tap1: .sameAsHold])
+
+    func action(_ g: GestureKind) -> Action { actions[g] ?? .none }
+
+    var holdChord: Chord? {
+        if case .chord(let c) = action(.hold) { return c }
+        return nil
+    }
+
+    /// The keys a gesture sends, if any.
+    func chord(for g: GestureKind) -> Chord? {
+        switch action(g) {
+        case .none: return nil
+        case .sameAsHold: return g == .hold ? nil : holdChord
+        case .chord(let c): return c
+        }
+    }
+
+    var maxTaps: Int { [GestureKind.tap3, .tap2, .tap1].firstIndex { chord(for: $0) != nil }.map { 3 - $0 } ?? 0 }
+    var swipes: Bool { [GestureKind.swipeUp, .swipeDown, .swipeLeft, .swipeRight].contains { chord(for: $0) != nil } }
+
+    /// With nothing but a hold and a plain tap of the same keys, a touch is simply the keys going down: no waiting.
+    var instant: Bool {
+        action(.tap1) == .sameAsHold && maxTaps <= 1 && !swipes
+    }
+
+    var stored: [String: Any] {
+        Dictionary(uniqueKeysWithValues: actions.map { ($0.key.rawValue, $0.value.stored) })
+    }
+
+    init(actions: [GestureKind: Action]) { self.actions = actions }
+
+    /// Reads the settings; `fallbackHold` is the key of earlier versions, used when no hold is stored.
+    init(stored: [String: Any]?, fallbackHold: Chord?) {
+        var actions: [GestureKind: Action] = [:]
+        for g in GestureKind.allCases { if let a = Action(stored: stored?[g.rawValue]) { actions[g] = a } }
+        if actions[.hold] == nil || actions[.hold] == .sameAsHold { actions[.hold] = fallbackHold.map(Action.chord) ?? GestureSettings.initial.actions[.hold]! }
+        if actions[.tap1] == nil { actions[.tap1] = .sameAsHold }
+        self.actions = actions
+    }
+
+    var summary: String {
+        let parts = GestureKind.allCases.compactMap { g -> String? in
+            if g == .tap1 && action(g) == .sameAsHold { return nil }
+            guard let c = chord(for: g) else { return nil }
+            return "\(g.title) \(c.display)"
+        }
+        return parts.isEmpty ? "未设置" : parts.joined(separator: " · ")
+    }
+}
+
+enum SwipeDirection: Equatable { case up, down, left, right }
+
+enum GestureOutput: Equatable {
+    case holdBegan, holdEnded, taps(Int), swipe(SwipeDirection)
+}
+
+struct GestureConfig: Equatable {
+    var holdEnabled = true
+    var maxTaps = 1
+    var swipes = false
+    var instant = true
+    var holdDelay: TimeInterval = 0.25    // a touch still and down this long is a hold
+    var tapInterval: TimeInterval = 0.3   // the next tap of a double or triple tap comes within this
+    var slop: CGFloat = 10                // a tap or hold may wander this far
+    var swipeDistance: CGFloat = 24       // a swipe goes this far
+}
+
+/// Tells holds, taps (single, double, triple) and swipes apart. It knows no clock: every call gets the time, and when
+/// `deadline` is set the host calls `tick` then. Points are in screen coordinates, y up.
+final class GestureMachine {
+    var config: GestureConfig {
+        didSet { pendingTaps = 0; tapsDueAt = nil }
+    }
+    private enum Phase: Equatable {
+        case idle
+        case undecided(start: CGPoint, holdAt: TimeInterval?, moved: Bool)
+        case holding    // the hold's keys are down
+        case finished   // decided (a swipe, or nothing to do): the rest of this touch is ignored
+    }
+    private var phase = Phase.idle
+    private var pendingTaps = 0
+    private var tapsDueAt: TimeInterval?
+
+    init(config: GestureConfig) { self.config = config }
+
+    var deadline: TimeInterval? {
+        var times: [TimeInterval] = []
+        if case .undecided(_, let holdAt?, false) = phase { times.append(holdAt) }
+        if let tapsDueAt { times.append(tapsDueAt) }
+        return times.min()
+    }
+
+    func down(at point: CGPoint, time: TimeInterval) -> [GestureOutput] {
+        guard phase == .idle else { return [] }
+        if config.instant {
+            phase = config.holdEnabled ? .holding : .finished
+            return config.holdEnabled ? [.holdBegan] : []
+        }
+        tapsDueAt = nil  // while the finger is down, this touch may still join the taps before it
+        phase = .undecided(start: point, holdAt: config.holdEnabled ? time + config.holdDelay : nil, moved: false)
+        return []
+    }
+
+    /// Without swipes, where the finger goes does not matter: a hold for voice input survives a drifting finger.
+    func move(to point: CGPoint, time: TimeInterval) -> [GestureOutput] {
+        guard config.swipes, case .undecided(let start, let holdAt, let moved) = phase else { return [] }
+        let dx = point.x - start.x, dy = point.y - start.y
+        let distance = hypot(dx, dy)
+        if config.swipes && distance >= config.swipeDistance {
+            phase = .finished
+            let direction: SwipeDirection = abs(dx) > abs(dy) ? (dx > 0 ? .right : .left) : (dy > 0 ? .up : .down)
+            return flush() + [.swipe(direction)]
+        }
+        if !moved && distance > config.slop { phase = .undecided(start: start, holdAt: holdAt, moved: true) }
+        return []
+    }
+
+    func up(time: TimeInterval) -> [GestureOutput] {
+        switch phase {
+        case .idle:
+            return []
+        case .holding:
+            phase = .idle
+            return [.holdEnded]
+        case .finished:
+            phase = .idle
+            return []
+        case .undecided(_, _, let moved):
+            phase = .idle
+            if moved || config.maxTaps == 0 { return flush() }  // wandered off, or taps do nothing
+            pendingTaps += 1
+            if pendingTaps >= config.maxTaps { return flush() }  // no more taps can follow: no reason to wait
+            tapsDueAt = time + config.tapInterval
+            return []
+        }
+    }
+
+    func tick(time: TimeInterval) -> [GestureOutput] {
+        var out: [GestureOutput] = []
+        if case .undecided(_, let holdAt?, false) = phase, time >= holdAt {
+            phase = .holding
+            out += flush() + [.holdBegan]  // taps before this touch were complete
+        }
+        if phase == .idle, let due = tapsDueAt, time >= due { out += flush() }
+        return out
+    }
+
+    /// Forgets everything, letting go of a hold.
+    func reset() -> [GestureOutput] {
+        let holding = phase == .holding
+        phase = .idle
+        pendingTaps = 0
+        tapsDueAt = nil
+        return holding ? [.holdEnded] : []
+    }
+
+    private func flush() -> [GestureOutput] {
+        tapsDueAt = nil
+        guard pendingTaps > 0 else { return [] }
+        defer { pendingTaps = 0 }
+        return [.taps(pendingTaps)]
+    }
+}
+
 // MARK: - Windows
 
 final class Panel: NSPanel {
@@ -285,8 +510,10 @@ final class Touches: NSGestureRecognizer {
 
 final class ButtonView: NSView {
     enum Source { case touch, mouse }
-    var onPress: () -> Void = {}
-    var onRelease: () -> Void = {}
+    /// The finger (or mouse) went down, moved, or came up; points are in screen coordinates.
+    var onDown: (NSPoint) -> Void = { _ in }
+    var onMove: (NSPoint) -> Void = { _ in }
+    var onUp: () -> Void = {}
     var onMoved: () -> Void = {}
     var moveMode = false { didSet { needsDisplay = true } }
     var recording = false { didSet { needsDisplay = true } }
@@ -295,6 +522,8 @@ final class ButtonView: NSView {
     var label = "🎤" { didSet { needsDisplay = true } }
     private var active: Source?
     private var dragStart: (screen: NSPoint, origin: NSPoint)?
+    private var flashTimer: Timer?
+    private var flashing = false { didSet { needsDisplay = true } }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -307,10 +536,18 @@ final class ButtonView: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    /// A brief light-up, so a tap or swipe that sends its keys at once can be seen.
+    func flash() {
+        flashing = true
+        flashTimer?.invalidate()
+        flashTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { [weak self] _ in self?.flashing = false }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let circle = NSBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2))
-        let fill: NSColor = pressed ? .systemRed : recording ? .systemPurple : moveMode ? .systemBlue : ready ? .black : .systemOrange
-        fill.withAlphaComponent(pressed || recording ? 0.85 : 0.55).setFill()
+        let fill: NSColor = pressed ? .systemRed : flashing ? .systemGreen : recording ? .systemPurple
+            : moveMode ? .systemBlue : ready ? .black : .systemOrange
+        fill.withAlphaComponent(pressed || recording || flashing ? 0.85 : 0.55).setFill()
         circle.fill()
         NSColor.white.withAlphaComponent(0.8).setStroke()
         circle.lineWidth = 2
@@ -324,16 +561,21 @@ final class ButtonView: NSView {
     private func begin(_ source: Source, at point: NSPoint) {
         guard active == nil else { return }
         active = source
-        if moveMode, let window { dragStart = (point, window.frame.origin) } else { onPress() }
+        if moveMode, let window { dragStart = (point, window.frame.origin) } else { onDown(point) }
     }
     private func move(_ source: Source, to point: NSPoint) {
-        guard active == source, moveMode, let start = dragStart else { return }
-        window?.setFrameOrigin(NSPoint(x: start.origin.x + point.x - start.screen.x, y: start.origin.y + point.y - start.screen.y))
+        guard active == source else { return }
+        if moveMode {
+            guard let start = dragStart else { return }
+            window?.setFrameOrigin(NSPoint(x: start.origin.x + point.x - start.screen.x, y: start.origin.y + point.y - start.screen.y))
+        } else {
+            onMove(point)
+        }
     }
     private func end(_ source: Source) {
         guard active == source else { return }
         active = nil
-        if dragStart != nil { dragStart = nil; onMoved() } else { onRelease() }
+        if dragStart != nil { dragStart = nil; onMoved() } else { onUp() }
     }
 
     func touches(_ event: NSEvent) {
@@ -400,8 +642,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var item: NSStatusItem!
     let hint = Hint()
     var recorder: Recorder?
-    var chord = Chord(legacy: "rightoption")!
-    var sent: Chord?  // what went down, so exactly that comes up again
+    var settings = GestureSettings.initial
+    let machine = GestureMachine(config: GestureConfig())
+    var tickTimer: Timer?
+    var held: Chord?  // the hold's keys while they are down, so exactly those come up again
     var safety: Timer?
     var signals: [DispatchSourceSignal] = []
 
@@ -412,7 +656,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if lock < 0 || flock(lock, LOCK_EX | LOCK_NB) != 0 { exit(0) }
 
         defaults.register(defaults: ["Label": "🎤", "Size": 64.0, "MaxHold": 120.0])
-        loadChord()
+        loadSettings()
         let size = max(32, defaults.double(forKey: "Size"))
         let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
         var origin = NSPoint(x: visible.maxX - size - 16, y: visible.midY - size / 2)
@@ -422,8 +666,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.hasShadow = true
         button = ButtonView(frame: NSRect(x: 0, y: 0, width: size, height: size))
         button.label = defaults.string(forKey: "Label") ?? "🎤"
-        button.onPress = { [weak self] in self?.press() }
-        button.onRelease = { [weak self] in self?.release() }
+        button.onDown = { [weak self] p in self?.touchDown(p) }
+        button.onMove = { [weak self] p in self?.touchMoved(p) }
+        button.onUp = { [weak self] in self?.touchUp() }
         button.onMoved = { [weak self] in self?.savePosition() }
         panel.contentView = button
         keepOnScreen()
@@ -447,7 +692,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Never leave a key stuck down.
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification] {
-            workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.release() }
+            workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.letGo() }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) {
             [weak self] _ in self?.keepOnScreen()
@@ -455,24 +700,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for sig in [SIGTERM, SIGINT, SIGHUP] {
             signal(sig, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-            source.setEventHandler { [weak self] in self?.release(); exit(0) }
+            source.setEventHandler { [weak self] in self?.letGo(); exit(0) }
             source.resume()
             signals.append(source)
         }
     }
 
-    func applicationWillTerminate(_ notification: Notification) { release() }
+    func applicationWillTerminate(_ notification: Notification) { letGo() }
 
-    func loadChord() {
-        if let stored = Chord(stored: defaults.object(forKey: "Chord")) { chord = stored }
-        else if let name = defaults.string(forKey: "Key"), let legacy = Chord(legacy: name) { chord = legacy }
+    // MARK: Settings
+
+    func loadSettings() {
+        // Before 0.3 there was one key: "Chord" (0.2) or "Key" (0.1). It becomes the hold, and a tap does the same.
+        var fallback = Chord(stored: defaults.object(forKey: "Chord"))
+        if fallback == nil, let name = defaults.string(forKey: "Key") { fallback = Chord(legacy: name) }
+        settings = GestureSettings(stored: defaults.dictionary(forKey: "Gestures"), fallbackHold: fallback)
+        applySettings()
     }
 
-    func setChord(_ new: Chord) {
-        release()
-        chord = new
-        defaults.set(new.stored, forKey: "Chord")
+    func saveSettings() {
+        defaults.set(settings.stored, forKey: "Gestures")
+        defaults.removeObject(forKey: "Chord")
         defaults.removeObject(forKey: "Key")
+        applySettings()
+    }
+
+    func applySettings() {
+        letGo()
+        var config = machine.config
+        config.holdEnabled = settings.holdChord != nil
+        config.maxTaps = settings.maxTaps
+        config.swipes = settings.swipes
+        config.instant = settings.instant
+        machine.config = config
+    }
+
+    func setAction(_ g: GestureKind, _ a: Action) {
+        settings.actions[g] = a
+        saveSettings()
     }
 
     private var reportedPermission: Bool?
@@ -482,6 +747,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if reportedPermission != ready { NSLog("FloatKey: Accessibility permission %@", ready ? "granted" : "missing") }
         reportedPermission = ready
         button.ready = ready
+    }
+
+    // MARK: Touches
+
+    func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    func touchDown(_ p: NSPoint) {
+        if let recorder, recorder.isActive {  // a touch while recording cancels it
+            recorder.cancel()
+            return
+        }
+        perform(machine.down(at: p, time: now()))
+    }
+
+    func touchMoved(_ p: NSPoint) { perform(machine.move(to: p, time: now())) }
+    func touchUp() { perform(machine.up(time: now())) }
+
+    func perform(_ outputs: [GestureOutput]) {
+        for output in outputs {
+            switch output {
+            case .holdBegan: holdDown()
+            case .holdEnded: holdUp()
+            case .taps(let n): fire([.tap1, .tap2, .tap3][min(n, 3) - 1])
+            case .swipe(let d): fire([.up: .swipeUp, .down: .swipeDown, .left: .swipeLeft, .right: .swipeRight][d]!)
+            }
+        }
+        // Wake when the machine has something to decide, e.g. a hold after 0.25 s or a tap after the double-tap wait.
+        tickTimer?.invalidate()
+        tickTimer = nil
+        if let deadline = machine.deadline {
+            tickTimer = Timer.scheduledTimer(withTimeInterval: max(0, deadline - now()), repeats: false) { [weak self] _ in
+                guard let self else { return }
+                self.perform(self.machine.tick(time: self.now()))
+            }
+        }
     }
 
     // MARK: Sending
@@ -497,53 +797,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    func press() {
-        if let recorder, recorder.isActive {  // a touch while recording cancels it
-            recorder.cancel()
-            return
-        }
-        guard sent == nil else { return }
-        sent = chord
+    func fire(_ g: GestureKind) {
+        guard let c = settings.chord(for: g) else { return }
+        button.flash()
+        send(c, down: true)
+        send(c, down: false)
+    }
+
+    func holdDown() {
+        guard held == nil, let c = settings.holdChord else { return }
+        held = c
         button.pressed = true
-        send(chord, down: true)
+        send(c, down: true)
         safety = Timer.scheduledTimer(withTimeInterval: max(1, defaults.double(forKey: "MaxHold")), repeats: false) { [weak self] _ in
-            self?.release()
+            self?.letGo()
         }
     }
 
-    func release() {
-        guard let c = sent else { return }
-        sent = nil
+    func holdUp() {
+        guard let c = held else { return }
+        held = nil
         button.pressed = false
         safety?.invalidate()
         send(c, down: false)
     }
 
+    /// Lets go of everything, wherever the gesture was.
+    func letGo() {
+        tickTimer?.invalidate()
+        tickTimer = nil
+        _ = machine.reset()
+        holdUp()
+    }
+
     // MARK: Recording
 
-    @objc func startRecording() {
-        release()
+    func startRecording(for g: GestureKind) {
+        letGo()
         if button.moveMode { button.moveMode = false }
         // After the menu has closed, so its own tracking does not get in the way.
         DispatchQueue.main.async { [self] in
-            let recorder = Recorder { [weak self] result in self?.recorded(result) }
+            let recorder = Recorder { [weak self] result in self?.recorded(result, for: g) }
             guard recorder.start() else {
                 hint.show("录制需要「辅助功能」权限\n请在 系统设置 → 隐私与安全性 → 辅助功能 里打开 FloatKey", near: panel.frame, for: 5)
                 return
             }
             self.recorder = recorder
             button.recording = true
-            hint.show("请在键盘上按下要录制的按键或组合键\n（点悬浮球取消）", near: panel.frame)
+            hint.show("「\(g.title)」：请在键盘上按下要录制的按键或组合键\n（点悬浮球取消）", near: panel.frame)
         }
     }
 
-    func recorded(_ result: Chord?) {
+    func recorded(_ result: Chord?, for g: GestureKind) {
         button.recording = false
         if let result, !result.isEmpty {
-            setChord(result)
-            hint.show("已录制：\(result.display)", near: panel.frame, for: 2.5)
+            setAction(g, .chord(result))
+            hint.show("「\(g.title)」已录制：\(result.display)", near: panel.frame, for: 2.5)
         } else {
-            hint.show("已取消，仍然是：\(chord.display)", near: panel.frame, for: 2)
+            hint.show("已取消", near: panel.frame, for: 1.5)
         }
     }
 
@@ -565,26 +876,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Menu
 
+    private final class Choice: NSObject {
+        let gesture: GestureKind
+        let action: Action?  // nil: record
+        init(_ g: GestureKind, _ a: Action?) { gesture = g; action = a }
+    }
+
+    private func entry(_ title: String, _ g: GestureKind, _ a: Action?, on: Bool = false) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(choose(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = Choice(g, a)
+        item.state = on ? .on : .off
+        return item
+    }
+
+    private func describe(_ g: GestureKind) -> String {
+        switch settings.action(g) {
+        case .none: return "无"
+        case .sameAsHold: return settings.holdChord.map { "同按住（\($0.display)）" } ?? "无"
+        case .chord(let c): return c.display
+        }
+    }
+
+    private func gestureMenu(_ g: GestureKind) -> NSMenuItem {
+        let current = settings.action(g)
+        let sub = NSMenu()
+        sub.addItem(entry("录制按键…", g, nil))
+        sub.addItem(.separator())
+        let choices = g == .hold ? holdChoices : actionChoices
+        var known = false
+        for (title, c) in choices {
+            let on = current == .chord(c)
+            known = known || on
+            sub.addItem(entry(title, g, .chord(c), on: on))
+        }
+        if case .chord(let c) = current, !known {
+            sub.addItem(entry("已录制：\(c.display)", g, current, on: true))
+        }
+        sub.addItem(.separator())
+        if g != .hold { sub.addItem(entry("同按住的按键", g, .sameAsHold, on: current == .sameAsHold)) }
+        sub.addItem(entry("无", g, Action.none, on: current == .none))
+        let item = NSMenuItem(title: "\(g.title)：\(describe(g))", action: nil, keyEquivalent: "")
+        item.submenu = sub
+        return item
+    }
+
     // The menu is rebuilt each time it opens, so it always shows the current state.
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        menu.addItem(NSMenuItem(title: "当前按键：\(chord.display)", action: nil, keyEquivalent: ""))
-
-        let record = NSMenuItem(title: "录制按键…", action: #selector(startRecording), keyEquivalent: "")
-        record.target = self
-        menu.addItem(record)
-
-        let common = NSMenu()
-        for (title, c) in commonChords {
-            let entry = NSMenuItem(title: title, action: #selector(chooseCommon(_:)), keyEquivalent: "")
-            entry.target = self
-            entry.representedObject = c.stored
-            entry.state = c == chord ? .on : .off
-            common.addItem(entry)
+        for g in GestureKind.allCases {
+            if g == .swipeUp { menu.addItem(.separator()) }
+            menu.addItem(gestureMenu(g))
         }
-        let commonItem = NSMenuItem(title: "常用按键", action: nil, keyEquivalent: "")
-        commonItem.submenu = common
-        menu.addItem(commonItem)
+        if !settings.instant {
+            let note = NSMenuItem(title: "设了双击、三击或滑动后，按住要等 0.25 秒才算按住", action: nil, keyEquivalent: "")
+            note.isEnabled = false
+            menu.addItem(note)
+        }
 
         menu.addItem(.separator())
         let moveItem = NSMenuItem(title: "移动悬浮球", action: #selector(toggleMove), keyEquivalent: "")
@@ -607,18 +955,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(quit)
     }
 
-    @objc func chooseCommon(_ sender: NSMenuItem) {
-        if let c = Chord(stored: sender.representedObject) { setChord(c) }
+    @objc private func choose(_ sender: NSMenuItem) {
+        guard let choice = sender.representedObject as? Choice else { return }
+        if let a = choice.action { setAction(choice.gesture, a) } else { startRecording(for: choice.gesture) }
     }
 
     @objc func toggleMove() {
-        release()
+        letGo()
         recorder?.cancel()
         button.moveMode.toggle()
     }
 
     @objc func toggleShown() {
-        release()
+        letGo()
         recorder?.cancel()
         if panel.isVisible { panel.orderOut(nil) } else { panel.orderFrontRegardless() }
     }
@@ -628,7 +977,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func quit() {
-        release()
+        letGo()
         recorder?.cancel()
         exit(0)  // a clean exit: launchd does not restart it until the next login
     }
