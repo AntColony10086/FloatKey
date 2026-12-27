@@ -115,6 +115,22 @@ struct Chord: Equatable {
 
 let globeKeyCode: CGKeyCode = 179
 
+/// Keys that a held key on a keyboard would sensibly repeat: deleting, moving, spaces, undo and redo.
+/// Pasting, copying, Return and the like do not, so that holding a swipe never pastes or sends many times by surprise.
+func repeatsByDefault(_ c: Chord) -> Bool {
+    guard let key = c.key else { return false }
+    let masks = Set(c.mods.map(\.mask.rawValue))
+    let editing: Set<CGKeyCode> = [51, 117, 123, 124, 125, 126]  // ⌫ ⌦ ← → ↓ ↑
+    if editing.contains(key) {
+        // Alone, or with Option (by word), Shift (selecting) or Command (to the end).
+        let allowed: Set<UInt64> = [CGEventFlags.maskAlternate.rawValue, CGEventFlags.maskShift.rawValue, CGEventFlags.maskCommand.rawValue]
+        return masks.isSubset(of: allowed)
+    }
+    if key == 49 { return masks.isEmpty }                                       // space
+    if key == 6 { return masks.contains(CGEventFlags.maskCommand.rawValue) }    // ⌘Z, ⇧⌘Z
+    return false
+}
+
 /// What the button shows while a chord is being sent: a glyph for well-known keys, otherwise the chord's own name.
 func chordGlyph(_ c: Chord) -> String {
     let cmd = c.mods.count == 1 && c.mods[0].mask == .maskCommand
@@ -333,6 +349,9 @@ struct GestureSettings: Equatable {
     var actions: [GestureKind: Action]
     /// The hold's keys go down the moment the finger does; a tap or swipe lets them up again before its own keys.
     var pressAtOnce = true
+    /// The user's choice of which swipes repeat while the finger stays down after the swipe; a swipe without one
+    /// repeats if its keys are ones a keyboard would sensibly repeat (see `repeatsByDefault`).
+    var repeatChoice: [GestureKind: Bool] = [:]
 
     static let initial = GestureSettings(actions: [.hold: .chord(Chord(legacy: "rightoption")!), .tap1: .sameAsHold])
 
@@ -369,6 +388,7 @@ struct GestureSettings: Equatable {
     var stored: [String: Any] {
         var dict: [String: Any] = Dictionary(uniqueKeysWithValues: actions.map { ($0.key.rawValue, $0.value.stored) })
         dict["pressAtOnce"] = pressAtOnce
+        dict["repeat"] = Dictionary(uniqueKeysWithValues: repeatChoice.map { ($0.key.rawValue, $0.value) })
         return dict
     }
 
@@ -385,6 +405,20 @@ struct GestureSettings: Equatable {
         if actions[.tap1] == nil { actions[.tap1] = .sameAsHold }
         self.actions = actions
         pressAtOnce = stored?["pressAtOnce"] as? Bool ?? true
+        if let choice = stored?["repeat"] as? [String: Bool] {
+            for (name, on) in choice { if let g = GestureKind(rawValue: name) { repeatChoice[g] = on } }
+        }
+    }
+
+    static let swipeKinds: [GestureKind: SwipeDirection] = [.swipeUp: .up, .swipeDown: .down, .swipeLeft: .left, .swipeRight: .right]
+
+    func repeats(_ g: GestureKind) -> Bool {
+        guard GestureSettings.swipeKinds[g] != nil, let c = chord(for: g) else { return false }
+        return repeatChoice[g] ?? repeatsByDefault(c)
+    }
+
+    var repeatingSwipes: Set<SwipeDirection> {
+        Set(GestureSettings.swipeKinds.filter { repeats($0.key) }.map(\.value))
     }
 
     var summary: String {
@@ -401,6 +435,8 @@ enum SwipeDirection: Equatable { case up, down, left, right }
 
 enum GestureOutput: Equatable {
     case holdBegan, holdEnded, taps(Int), swipe(SwipeDirection)
+    /// The finger stayed down after a swipe: send the swipe's keys again, as a held key repeats on a keyboard.
+    case swipeRepeat(SwipeDirection)
 }
 
 struct GestureConfig: Equatable {
@@ -417,6 +453,10 @@ struct GestureConfig: Equatable {
     var tapInterval: TimeInterval = 0.3   // the next tap of a double or triple tap comes within this
     var slop: CGFloat = 10                // a tap may wander this far (a hold may wander up to a swipe)
     var swipeDistance: CGFloat = 24       // a swipe goes this far
+    /// Swipes whose keys repeat while the finger stays down after the swipe.
+    var repeatingSwipes: Set<SwipeDirection> = []
+    var repeatDelay: TimeInterval = 0.5       // from the swipe to the first repeat (macOS: Keyboard > Delay until repeat)
+    var repeatInterval: TimeInterval = 0.083  // between repeats (macOS: Keyboard > Key repeat rate)
 }
 
 /// Tells holds, taps (single, double, triple) and swipes apart. It knows no clock: every call gets the time, and when
@@ -433,6 +473,7 @@ final class GestureMachine {
         /// `pressed`: the hold's keys went down with the finger.
         case undecided(start: CGPoint, holdAt: TimeInterval?, moved: Bool, pressed: Bool)
         case holding    // the hold's keys are down, and stay down until the finger lifts
+        case repeating(SwipeDirection, next: TimeInterval)  // swiped and still down: the swipe's keys repeat
         case finished   // decided (a swipe, or nothing to do): the rest of this touch is ignored
     }
     private var phase = Phase.idle
@@ -446,6 +487,7 @@ final class GestureMachine {
     var deadline: TimeInterval? {
         var times: [TimeInterval] = []
         if case .undecided(_, let holdAt?, _, _) = phase { times.append(holdAt) }
+        if case .repeating(_, let next) = phase { times.append(next) }
         if let tapsDueAt { times.append(tapsDueAt) }
         return times.min()
     }
@@ -469,8 +511,8 @@ final class GestureMachine {
         let dx = point.x - start.x, dy = point.y - start.y
         let distance = hypot(dx, dy)
         if distance >= config.swipeDistance {
-            phase = .finished
             let direction: SwipeDirection = abs(dx) > abs(dy) ? (dx > 0 ? .right : .left) : (dy > 0 ? .up : .down)
+            phase = config.repeatingSwipes.contains(direction) ? .repeating(direction, next: time + config.repeatDelay) : .finished
             return (pressed ? [.holdEnded] : []) + flush() + [.swipe(direction)]
         }
         if !moved && distance > config.slop { phase = .undecided(start: start, holdAt: holdAt, moved: true, pressed: pressed) }
@@ -484,7 +526,7 @@ final class GestureMachine {
         case .holding:
             phase = .idle
             return [.holdEnded]
-        case .finished:
+        case .finished, .repeating:
             phase = .idle
             lastQuickEnd = time
             return []
@@ -507,6 +549,13 @@ final class GestureMachine {
         if case .undecided(_, let holdAt?, _, let pressed) = phase, time >= holdAt {
             phase = .holding
             out += flush() + (pressed ? [] : [.holdBegan])  // taps before this touch were complete
+        }
+        if case .repeating(let direction, var next) = phase, time >= next {
+            // Late by many intervals (the app was busy): send one, not a burst.
+            out.append(.swipeRepeat(direction))
+            next += config.repeatInterval
+            if next <= time { next = time + config.repeatInterval }
+            phase = .repeating(direction, next: next)
         }
         if phase == .idle, let due = tapsDueAt, time >= due { out += flush() }
         return out
@@ -639,6 +688,14 @@ final class ButtonView: NSView, CALayerDelegate {
         if active == nil { scheduleRestore() }
     }
 
+    /// Each repeat of a held swipe: a small beat, so the repeating can be seen.
+    func pulse() {
+        let beat = CAKeyframeAnimation(keyPath: "transform.scale")
+        beat.values = [1, 1.07, 1]
+        beat.duration = 0.07
+        for l in [disc, text] as [CALayer] { l.add(beat, forKey: "beat") }
+    }
+
     private func scheduleRestore() {
         glyphTimer?.invalidate()
         glyphTimer = commonTimer(0.35) { [weak self] in
@@ -676,7 +733,11 @@ final class ButtonView: NSView, CALayerDelegate {
             l.position = CGPoint(x: bounds.midX, y: bounds.midY)
             l.setAffineTransform(CGAffineTransform(scaleX: scale, y: scale))
         }
-        let size = bounds.height * (glyph.count > 2 ? 0.26 : 0.42)
+        // As large as fits: 42% of the button for one character, smaller for wider text, so 2–3 characters stay inside.
+        var size = bounds.height * 0.42
+        let room = bounds.width * 0.72
+        let width = (glyph as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: .semibold)]).width
+        if width > room { size *= room / width }
         let font = NSFont.systemFont(ofSize: size, weight: .semibold)
         text.font = font
         text.fontSize = size
@@ -761,6 +822,8 @@ final class Hint {
         panel.orderOut(nil)
     }
 }
+
+let iconChoices: [String] = ["🎤", "🎙", "🗣", "💬", "⌨️", "●", "◎", "✦", "⭐️", "🔴", "🟢", "🔵", "👆", "✋", "🐱", "🐶", "🦊", "🐼", "🌙", "⚡️"]
 
 // MARK: - App
 
@@ -862,6 +925,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         config.swipes = settings.swipes
         config.instant = settings.instant
         config.pressAtOnce = settings.pressesAtOnce
+        config.repeatingSwipes = settings.repeatingSwipes
+        config.repeatDelay = NSEvent.keyRepeatDelay        // the user's own Keyboard settings
+        config.repeatInterval = max(0.015, NSEvent.keyRepeatInterval)
         config.quietWindow = max(config.tapInterval, NSEvent.doubleClickInterval)
         machine.config = config
     }
@@ -898,12 +964,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func perform(_ outputs: [GestureOutput]) {
         for output in outputs {
-            NSLog("FloatKey: %@", "\(output)")
+            if case .swipeRepeat = output {} else { NSLog("FloatKey: %@", "\(output)") }
             switch output {
             case .holdBegan: holdDown()
             case .holdEnded: holdUp()
             case .taps(let n): fire([.tap1, .tap2, .tap3][min(n, 3) - 1])
             case .swipe(let d): fire([.up: .swipeUp, .down: .swipeDown, .left: .swipeLeft, .right: .swipeRight][d]!)
+            case .swipeRepeat(let d): fire([.up: .swipeUp, .down: .swipeDown, .left: .swipeLeft, .right: .swipeRight][d]!, again: true)
             }
         }
         // Wake when the machine has something to decide, e.g. a hold after 0.25 s or a tap after the double-tap wait.
@@ -930,9 +997,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    func fire(_ g: GestureKind) {
+    func fire(_ g: GestureKind, again: Bool = false) {
         guard let c = settings.chord(for: g) else { return }
-        button.showAction(chordGlyph(c))
+        if again { button.pulse() } else { button.showAction(chordGlyph(c)) }
         send(c, down: true)
         send(c, down: false)
     }
@@ -1047,6 +1114,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sub.addItem(.separator())
         if g != .hold { sub.addItem(entry("同按住的按键", g, .sameAsHold, on: current == .sameAsHold)) }
         sub.addItem(entry("无", g, Action.none, on: current == .none))
+        if [.swipeUp, .swipeDown, .swipeLeft, .swipeRight].contains(g) {
+            sub.addItem(.separator())
+            let r = NSMenuItem(title: "滑动后不松手：连续发送", action: #selector(toggleRepeat(_:)), keyEquivalent: "")
+            r.target = self
+            r.representedObject = g.rawValue
+            r.state = settings.repeats(g) ? .on : .off
+            sub.addItem(r)
+        }
         let item = NSMenuItem(title: "\(g.title)：\(describe(g))", action: nil, keyEquivalent: "")
         item.submenu = sub
         return item
@@ -1076,6 +1151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         menu.addItem(.separator())
+        menu.addItem(iconMenu())
         let moveItem = NSMenuItem(title: "移动悬浮球", action: #selector(toggleMove), keyEquivalent: "")
         moveItem.target = self
         moveItem.state = button.moveMode ? .on : .off
@@ -1099,6 +1175,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func choose(_ sender: NSMenuItem) {
         guard let choice = sender.representedObject as? Choice else { return }
         if let a = choice.action { setAction(choice.gesture, a) } else { startRecording(for: choice.gesture) }
+    }
+
+    private func iconMenu() -> NSMenuItem {
+        let current = button.label
+        let sub = NSMenu()
+        for icon in iconChoices {
+            let item = NSMenuItem(title: icon, action: #selector(chooseIcon(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = icon
+            item.state = icon == current ? .on : .off
+            sub.addItem(item)
+        }
+        if !iconChoices.contains(current) {
+            let item = NSMenuItem(title: current, action: nil, keyEquivalent: "")
+            item.state = .on
+            sub.addItem(item)
+        }
+        sub.addItem(.separator())
+        let custom = NSMenuItem(title: "自定义文字或表情…", action: #selector(customIcon), keyEquivalent: "")
+        custom.target = self
+        sub.addItem(custom)
+        let item = NSMenuItem(title: "按钮图标：\(current)", action: nil, keyEquivalent: "")
+        item.submenu = sub
+        return item
+    }
+
+    func setIcon(_ icon: String) {
+        let trimmed = icon.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let short = String(trimmed.prefix(3))  // a button this small fits a few characters at most
+        button.label = short
+        defaults.set(short, forKey: "Label")
+    }
+
+    @objc func chooseIcon(_ sender: NSMenuItem) {
+        if let icon = sender.representedObject as? String { setIcon(icon) }
+    }
+
+    /// Asks for any text or emoji. The alert needs focus to be typed into, so FloatKey comes to the front for it,
+    /// and the app that had focus gets it back afterwards.
+    @objc func customIcon() {
+        DispatchQueue.main.async { [self] in
+            let previous = NSWorkspace.shared.frontmostApplication
+            let alert = NSAlert()
+            alert.messageText = "按钮图标"
+            alert.informativeText = "输入 1 到 3 个字符，例如 🎤、说、Go。按 ⌃⌘空格 可以打开表情面板。"
+            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+            field.stringValue = button.label
+            alert.accessoryView = field
+            alert.addButton(withTitle: "好")
+            alert.addButton(withTitle: "取消")
+            alert.window.initialFirstResponder = field
+            NSApp.activate(ignoringOtherApps: true)
+            let answer = alert.runModal()
+            if answer == .alertFirstButtonReturn { setIcon(field.stringValue) }
+            if let previous, previous != NSRunningApplication.current { previous.activate() }
+        }
+    }
+
+    @objc func toggleRepeat(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String, let g = GestureKind(rawValue: name) else { return }
+        settings.repeatChoice[g] = !settings.repeats(g)
+        saveSettings()
     }
 
     @objc func togglePressAtOnce() {

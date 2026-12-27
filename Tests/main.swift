@@ -382,6 +382,100 @@ do {
     check(GestureSettings(stored: s.stored, fallbackHold: nil).pressAtOnce == false, "press at once setting survives storing")
 }
 
+// MARK: Swipe and hold to repeat
+
+var rep = full
+rep.repeatingSwipes = [.left]
+rep.repeatDelay = 0.5
+rep.repeatInterval = 0.1
+
+do {
+    // Swipe left and keep the finger down 1 s: the swipe, then repeats from 0.5 s after it, every 0.1 s.
+    let r = run(rep, [d(0), mv(0.05, -30, 0), u(1.05)])
+    let repeats = r.filter { $0.1 == .swipeRepeat(.left) }.map(\.0)
+    check(outs(r).first == .swipe(.left), "a held swipe first sends the swipe")
+    check(repeats.count == 6, "repeats from 0.55 s to 1.05 s every 0.1 s: 6, got \(repeats.count) at \(repeats)")
+    check(abs((repeats.first ?? 0) - 0.55) < 1e-9, "the first repeat comes after the repeat delay, got \(repeats.first ?? -1)")
+    check(!outs(r).contains(.holdBegan), "a held swipe never becomes a hold")
+}
+
+do {
+    // A quick flick does not repeat.
+    check(outs(run(rep, [d(0), mv(0.05, -30, 0), u(0.2)])) == [.swipe(.left)], "a quick swipe does not repeat")
+    // A swipe that is not set to repeat does not.
+    check(outs(run(rep, [d(0), mv(0.05, 30, 0), u(2)])) == [.swipe(.right)], "a non-repeating swipe does not repeat")
+}
+
+do {
+    // Lifting stops the repeats at once; nothing more is sent afterwards.
+    let r = run(rep, [d(0), mv(0.05, -30, 0), u(0.75), ("w", 5, 0, 0)])
+    check(r.filter { $0.1 == .swipeRepeat(.left) }.count == 3, "repeats stop when the finger lifts")
+}
+
+do {
+    // Moving after the swipe does not change direction or start a new swipe; the repeats go on.
+    let r = run(rep, [d(0), mv(0.05, -30, 0), mv(0.3, 40, 0), mv(0.6, 0, 80), u(0.85)])
+    check(outs(r).filter { if case .swipe = $0 { return true }; return false } == [.swipe(.left)], "only the first swipe counts")
+    check(r.filter { $0.1 == .swipeRepeat(.left) }.count == 4, "repeats keep their direction after the finger moves")
+}
+
+do {
+    // A stalled app does not burst: a tick long overdue sends one repeat and goes on from then.
+    let m = GestureMachine(config: rep)
+    _ = m.down(at: origin, time: 0)
+    _ = m.move(to: at(-30, 0), time: 0.05)
+    check(m.tick(time: 3) == [.swipeRepeat(.left)], "an overdue tick sends one repeat, not a burst")
+    check(abs((m.deadline ?? 0) - 3.1) < 1e-9, "and the next comes one interval later, got \(m.deadline ?? -1)")
+    check(m.reset() == [] && m.deadline == nil, "reset stops repeating")
+}
+
+do {
+    // With press at once, a held swipe lets the hold's keys up first, then swipes and repeats.
+    var both = rep
+    both.pressAtOnce = true
+    let r = run(both, [d(0), mv(0.05, -30, 0), u(0.7)])
+    check(Array(outs(r).prefix(3)) == [.holdBegan, .holdEnded, .swipe(.left)], "press at once, then swipe, got \(outs(r))")
+    check(r.filter { $0.1 == .swipeRepeat(.left) }.count == 2, "and it repeats")
+}
+
+do {
+    // Which keys repeat by default: editing and moving yes, pasting and Return no.
+    let cmd = mod(named: "leftcommand")!, opt = mod(named: "leftoption")!, shift = mod(named: "leftshift")!
+    check(repeatsByDefault(Chord(mods: [], key: 51)), "Delete repeats")
+    check(repeatsByDefault(Chord(mods: [opt], key: 51)), "Option-Delete repeats")
+    check(repeatsByDefault(Chord(mods: [shift], key: 123)), "Shift-Left repeats (selecting)")
+    check(repeatsByDefault(Chord(mods: [], key: 49)), "Space repeats")
+    check(repeatsByDefault(Chord(mods: [cmd], key: 6)), "Undo repeats")
+    check(repeatsByDefault(Chord(mods: [cmd, shift], key: 6)), "Redo repeats")
+    check(!repeatsByDefault(Chord(mods: [cmd], key: 9)), "Paste does not repeat")
+    check(!repeatsByDefault(Chord(mods: [cmd], key: 8)), "Copy does not repeat")
+    check(!repeatsByDefault(Chord(mods: [], key: 36)), "Return does not repeat")
+    check(!repeatsByDefault(Chord(mods: [], key: 6)), "a plain Z does not repeat")
+    check(!repeatsByDefault(Chord(mods: [mod(named: "leftcontrol")!], key: 51)), "Control-Delete does not repeat by default")
+    check(!repeatsByDefault(Chord(mods: [mod(named: "rightoption")!], key: nil)), "a lone modifier does not repeat")
+}
+
+do {
+    // The user's presets: left Delete and right Undo repeat; up Copy and down Paste do not.
+    var s = GestureSettings(stored: nil, fallbackHold: Chord(legacy: "rightoption"))
+    let cmd = mod(named: "leftcommand")!
+    s.actions[.swipeLeft] = .chord(Chord(mods: [], key: 51))
+    s.actions[.swipeRight] = .chord(Chord(mods: [cmd], key: 6))
+    s.actions[.swipeUp] = .chord(Chord(mods: [cmd], key: 8))
+    s.actions[.swipeDown] = .chord(Chord(mods: [cmd], key: 9))
+    check(s.repeatingSwipes == [.left, .right], "delete and undo repeat, copy and paste do not, got \(s.repeatingSwipes)")
+    // The user can turn repeat on or off for any swipe, and that choice survives storing.
+    s.repeatChoice[.swipeDown] = true
+    s.repeatChoice[.swipeLeft] = false
+    check(s.repeatingSwipes == [.down, .right], "the user's choice wins over the default")
+    check(GestureSettings(stored: s.stored, fallbackHold: nil).repeatingSwipes == [.down, .right], "repeat choice survives storing")
+    // A swipe that does nothing never repeats.
+    s.actions[.swipeDown] = Action.none
+    check(!s.repeats(.swipeDown), "a swipe set to nothing does not repeat")
+    // Taps and holds never repeat.
+    check(!s.repeats(.tap2) && !s.repeats(.hold), "only swipes repeat")
+}
+
 // MARK: Glyphs
 
 do {

@@ -26,6 +26,10 @@ FloatKey 是 macOS 上的一个悬浮按钮，它的作用等同于键盘上的�
 
 单击要等 0.3 秒，确认后面没有第二下。如果最多只设到双击，第二下松开就立刻发送。
 
+**滑动后不松手，连续发送**：滑动之后手指不离开屏幕，就会像按住实体键一样连续发送这个滑动的键，比如左滑设成删除时，不松手就一直删除。第一次重复前的等待和重复的速度跟系统「键盘」设置里的「重复前延迟」和「按键重复」一样（默认 0.5 秒后开始，每秒 12 次）。默认只有适合连按的键会连续发送：删除、方向键、空格、撤销、重做；复制、粘贴、回车默认不会，以免不小心粘贴很多次。每个滑动都可以在菜单里单独打开或关闭「滑动后不松手：连续发送」。
+
+**按钮图标**：菜单里的「按钮图标」可以从一组表情和符号里选，也可以「自定义文字或表情…」输入 1 到 3 个字符，比如 说、Go、🐱。
+
 **图标和动效**：单击、双击、三击或滑动时，按钮上会换成对应的图标（回车 ↩、空格 ␣、删除 ⌫、撤销 ↶、复制 📋、粘贴 📥 等），并且轻轻弹一下、闪一下绿色。松手后大约 0.35 秒恢复原来的图标。动效用 Core Animation 实现，只在状态变化时运行，按钮静止时不占 CPU。
 
 ### 功能
@@ -73,7 +77,6 @@ cd FloatKey
 其他设置用 `defaults` 修改，改完要重启 FloatKey：
 
 ```sh
-defaults write local.floatkey Label "🎙"     # 按钮上显示的文字
 defaults write local.floatkey Size 72        # 按钮直径，单位是点
 defaults write local.floatkey MaxHold 60     # 按住多少秒后自动松开
 launchctl kickstart -k gui/$(id -u)/local.floatkey
@@ -123,6 +126,10 @@ Each gesture can record any key or combination, pick from a list of common ones 
 
 A single tap waits 0.3 s for a second one. If nothing past a double tap is set, the second tap is sent the moment the finger lifts.
 
+**Swipe and hold to repeat**: keep the finger down after a swipe and its keys repeat like a held key, e.g. a left swipe set to Delete keeps deleting. The delay and rate are the system's Keyboard settings (Delay until repeat, Key repeat rate; 0.5 s then 12 per second by default). By default only keys a keyboard would sensibly repeat do so: Delete, arrows, Space, Undo, Redo. Copy, Paste and Return do not, so a held swipe never pastes many times by surprise. Each swipe has its own 滑动后不松手：连续发送 (repeat while held) switch in the menu.
+
+**Button icon**: 按钮图标 (Button Icon) in the menu picks from a set of emoji and symbols, or 自定义文字或表情… (custom) takes 1 to 3 characters of your own, e.g. 说, Go, 🐱.
+
 **Icons and animation**: a tap or swipe shows its keys on the button (↩, ␣, ⌫, ↶, 📋, 📥, ...) with a short pop and a green flash, and the usual icon returns about 0.35 s after the finger lifts. The animation is Core Animation that runs only when the state changes; the button uses no CPU while it sits still.
 
 ### Features
@@ -170,7 +177,6 @@ Button colors: black means ready, red means held (the button grows a little), a 
 Other settings are changed with `defaults` and take effect after a restart:
 
 ```sh
-defaults write local.floatkey Label "🎙"     # text on the button
 defaults write local.floatkey Size 72        # diameter in points
 defaults write local.floatkey MaxHold 60     # seconds before a held key is released
 launchctl kickstart -k gui/$(id -u)/local.floatkey
